@@ -43,6 +43,25 @@ import java.util.zip.ZipOutputStream
 object HwtManager {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp")
 
+    private val COMPONENT_NAMES = setOf(
+        "com.android.systemui",
+        "com.android.settings",
+        "framework-res",
+        "framework-res-hwext",
+        "com.huawei.android.launcher",
+        "com.android.mms",
+        "ohos.global.systemres"
+    )
+
+    private val KNOWN_BLUES = listOf(
+        "FF007DFF", "FF007AFF", "FF0A59F7", "FF2196F3", "FF1E88E5",
+        "FF2962FF", "FF3B82F6", "FF0066FF", "FF0080FF", "FF007FFF",
+        "FF1890FF", "FF1A73E8", "FF4285F4", "FF007AFA", "FF0D6EFD",
+        "FF007BFF", "FF2563EB", "FF4F7FFF", "FF3D7EFF", "FF007DFE",
+        "FF007CFD", "FF007BFE", "FF047DFF", "FF0A7DFF", "FF1880FF",
+        "FF297AFF", "FF0072FF", "FF006EFF", "FF0A59F7"
+    )
+
     fun extract(hwtFile: File, destDir: File) {
         if (destDir.exists()) destDir.deleteRecursively()
         destDir.mkdirs()
@@ -130,6 +149,204 @@ object HwtManager {
         }
         scaled.recycle()
     }
+
+    fun parseHexColor(hex: String): Int? {
+        val clean = hex.trim().removePrefix("#")
+        return try {
+            when (clean.length) {
+                6 -> (0xFF000000.toInt()) or clean.toLong(16).toInt()
+                8 -> clean.toLong(16).toInt()
+                else -> null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun toHexRgb(color: Int): String =
+        String.format("%06X", color and 0xFFFFFF)
+
+    private fun argbToLeBytes(color: Int): ByteArray {
+        val a = (color ushr 24) and 0xFF
+        val r = (color ushr 16) and 0xFF
+        val g = (color ushr 8) and 0xFF
+        val b = color and 0xFF
+        return byteArrayOf(b.toByte(), g.toByte(), r.toByte(), a.toByte())
+    }
+
+    private fun isBlueCode(hex: String): Boolean {
+        val u = hex.uppercase()
+        if (u in KNOWN_BLUES) return true
+        val rgb = u.takeLast(6)
+        val r = rgb.substring(0, 2).toInt(16)
+        val g = rgb.substring(2, 4).toInt(16)
+        val b = rgb.substring(4, 6).toInt(16)
+        return b > 180 && r < 90 && (b - r) > 110 && g < 190
+    }
+
+    private fun isZipFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 4) return false
+        return try {
+            FileInputStream(file).use { fis ->
+                val b = ByteArray(4)
+                fis.read(b) == 4 &&
+                    b[0] == 0x50.toByte() &&
+                    b[1] == 0x4B.toByte() &&
+                    b[2] == 0x03.toByte() &&
+                    b[3] == 0x04.toByte()
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun replaceTextColors(text: String, newRgb: String): Pair<String, Int> {
+        var count = 0
+        val regex = Regex("#([0-9A-Fa-f]{6,8})")
+        val replaced = regex.replace(text) { m ->
+            val raw = m.groupValues[1]
+            if (isBlueCode(raw)) {
+                count++
+                if (raw.length == 8) {
+                    val alpha = raw.substring(0, 2)
+                    "#$alpha$newRgb"
+                } else {
+                    "#$newRgb"
+                }
+            } else {
+                m.value
+            }
+        }
+        return replaced to count
+    }
+
+    private fun replaceInTextFile(file: File, newRgb: String): Int {
+        return try {
+            val original = file.readText(Charsets.UTF_8)
+            val (updated, count) = replaceTextColors(original, newRgb)
+            if (count > 0) {
+                file.writeText(updated, Charsets.UTF_8)
+            }
+            count
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun replaceInBinaryFile(file: File, newColor: Int): Int {
+        return try {
+            val bytes = file.readBytes()
+            var count = 0
+            val newBytes = argbToLeBytes(newColor)
+            for (blueHex in KNOWN_BLUES) {
+                val blueInt = blueHex.toLong(16).toInt()
+                val target = argbToLeBytes(blueInt)
+                var i = 0
+                while (i <= bytes.size - 4) {
+                    if (bytes[i] == target[0] &&
+                        bytes[i + 1] == target[1] &&
+                        bytes[i + 2] == target[2] &&
+                        bytes[i + 3] == target[3]
+                    ) {
+                        bytes[i] = newBytes[0]
+                        bytes[i + 1] = newBytes[1]
+                        bytes[i + 2] = newBytes[2]
+                        bytes[i + 3] = newBytes[3]
+                        count++
+                        i += 4
+                    } else {
+                        i++
+                    }
+                }
+            }
+            if (count > 0) file.writeBytes(bytes)
+            count
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun processDirColors(dir: File, newRgb: String, newColor: Int): Int {
+        var total = 0
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                val ext = f.extension.lowercase()
+                val name = f.name.lowercase()
+                if (ext in setOf("xml", "json", "txt")) {
+                    total += replaceInTextFile(f, newRgb)
+                } else if (name == "resources.arsc" || name.endsWith(".arsc")) {
+                    total += replaceInBinaryFile(f, newColor)
+                }
+            }
+        }
+        return total
+    }
+
+    private fun processNestedZip(zipFile: File, tempRoot: File, newRgb: String, newColor: Int): Int {
+        var total = 0
+        val work = File(tempRoot, "nested_" + zipFile.name.hashCode()).apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(work, entry.name)
+                    if (!outFile.canonicalPath.startsWith(work.canonicalPath)) {
+                        zis.closeEntry(); entry = zis.nextEntry; continue
+                    }
+                    if (entry.isDirectory) outFile.mkdirs()
+                    else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            total += processDirColors(work, newRgb, newColor)
+
+            if (total > 0) {
+                ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                    zipDir(work, work, zos)
+                }
+            }
+        } catch (e: Exception) {
+            // No era un zip procesable; intentar binario directo
+            total += replaceInBinaryFile(zipFile, newColor)
+        } finally {
+            work.deleteRecursively()
+        }
+        return total
+    }
+
+    fun replaceAccentColor(themeDir: File, tempDir: File, newColorHex: String): Int {
+        val parsed = parseHexColor(newColorHex) ?: return 0
+        val newRgb = toHexRgb(parsed)
+        if (tempDir.exists()) tempDir.deleteRecursively()
+        tempDir.mkdirs()
+
+        var total = 0
+        themeDir.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                val name = file.name
+                val ext = file.extension.lowercase()
+                if (name in COMPONENT_NAMES || (file.length() < 15_000_000 && isZipFile(file) && ext !in IMAGE_EXTS)) {
+                    if (isZipFile(file)) {
+                        total += processNestedZip(file, tempDir, newRgb, parsed)
+                    } else if (name in COMPONENT_NAMES) {
+                        total += replaceInBinaryFile(file, parsed)
+                    }
+                } else if (ext in setOf("xml", "json", "txt") && name != "description.xml") {
+                    total += replaceInTextFile(file, newRgb)
+                }
+            }
+        }
+        tempDir.deleteRecursively()
+        return total
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -152,6 +369,9 @@ fun EditorScreen(activity: ComponentActivity) {
 
     var showXmlDialog by remember { mutableStateOf(false) }
     var xmlContent by remember { mutableStateOf("") }
+
+    var showColorDialog by remember { mutableStateOf(false) }
+    var customColorHex by remember { mutableStateOf("#FFD81B60") }
 
     val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -273,6 +493,82 @@ fun EditorScreen(activity: ComponentActivity) {
         )
     }
 
+    if (showColorDialog) {
+        val presets = listOf(
+            "Rosa" to "#FFE91E63",
+            "Morado" to "#FF9C27B0",
+            "Rojo" to "#FFF44336",
+            "Verde" to "#FF4CAF50",
+            "Naranja" to "#FFFF9800",
+            "Cian" to "#FF00BCD4",
+            "Dorado" to "#FFFFC107"
+        )
+        AlertDialog(
+            onDismissRequest = { showColorDialog = false },
+            title = { Text("Cambiar color azul del sistema") },
+            text = {
+                Column {
+                    Text(
+                        "Reemplaza los tonos azules de SystemUI/Ajustes (botones del Panel de control, interruptores, etc.) por el color elegido.",
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    presets.forEach { (name, hex) ->
+                        OutlinedButton(
+                            onClick = { customColorHex = hex },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                        ) {
+                            Text("$name  ($hex)")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = customColorHex,
+                        onValueChange = { customColorHex = it },
+                        label = { Text("Código hex (#FFRRGGBB)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val dir = extractedDir ?: return@TextButton
+                    val hex = customColorHex
+                    showColorDialog = false
+                    busy = true
+                    status = "Cambiando color del sistema..."
+                    scope.launch {
+                        try {
+                            val changes = withContext(Dispatchers.IO) {
+                                HwtManager.replaceAccentColor(
+                                    dir,
+                                    File(activity.cacheDir, "tmp_color"),
+                                    hex
+                                )
+                            }
+                            status = if (changes > 0)
+                                "Color actualizado ($changes cambios) ✅ Ahora toca Guardar .hwt"
+                            else
+                                "No se encontraron códigos azules para cambiar"
+                        } catch (e: Exception) {
+                            status = "Error al cambiar color: ${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) {
+                    Text("Aplicar color")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showColorDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Text(status, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
 
@@ -298,24 +594,37 @@ fun EditorScreen(activity: ComponentActivity) {
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        OutlinedButton(
-            onClick = {
-                val f = descFile
-                if (f != null && f.exists()) {
-                    scope.launch {
-                        xmlContent = withContext(Dispatchers.IO) {
-                            f.readText(Charsets.UTF_8)
-                        }
-                        showXmlDialog = true
-                    }
-                } else {
-                    status = "No se encontró description.xml en este tema"
-                }
-            },
-            enabled = !busy && descFile != null,
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Editar description.xml (título / autor)")
+            OutlinedButton(
+                onClick = {
+                    val f = descFile
+                    if (f != null && f.exists()) {
+                        scope.launch {
+                            xmlContent = withContext(Dispatchers.IO) {
+                                f.readText(Charsets.UTF_8)
+                            }
+                            showXmlDialog = true
+                        }
+                    } else {
+                        status = "No se encontró description.xml en este tema"
+                    }
+                },
+                enabled = !busy && descFile != null,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Editar XML", fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+                onClick = { showColorDialog = true },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Cambiar color", fontSize = 12.sp)
+            }
         }
 
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
