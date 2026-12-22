@@ -11,22 +11,27 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +64,7 @@ object HwtManager {
         "FF1890FF", "FF1A73E8", "FF4285F4", "FF007AFA", "FF0D6EFD",
         "FF007BFF", "FF2563EB", "FF4F7FFF", "FF3D7EFF", "FF007DFE",
         "FF007CFD", "FF007BFE", "FF047DFF", "FF0A7DFF", "FF1880FF",
-        "FF297AFF", "FF0072FF", "FF006EFF", "FF0A59F7"
+        "FF297AFF", "FF0072FF", "FF006EFF"
     )
 
     fun extract(hwtFile: File, destDir: File) {
@@ -314,7 +319,6 @@ object HwtManager {
                 }
             }
         } catch (e: Exception) {
-            // No era un zip procesable; intentar binario directo
             total += replaceInBinaryFile(zipFile, newColor)
         } finally {
             work.deleteRecursively()
@@ -349,6 +353,41 @@ object HwtManager {
     }
 }
 
+private fun parseComposeColor(hex: String): Color? {
+    val clean = hex.trim().removePrefix("#")
+    return try {
+        when (clean.length) {
+            6 -> Color((0xFF000000L or clean.toLong(16)).toInt())
+            8 -> Color(clean.toLong(16).toInt())
+            else -> null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private fun rgbReference(hex: String): String? {
+    val clean = hex.trim().removePrefix("#")
+    val rgb = when (clean.length) {
+        6 -> clean
+        8 -> clean.substring(2)
+        else -> return null
+    }
+    return try {
+        val r = rgb.substring(0, 2).toInt(16)
+        val g = rgb.substring(2, 4).toInt(16)
+        val b = rgb.substring(4, 6).toInt(16)
+        "RGB: $r, $g, $b"
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private fun isDarkColor(color: Color): Boolean {
+    val luminance = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
+    return luminance < 0.55
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -371,7 +410,7 @@ fun EditorScreen(activity: ComponentActivity) {
     var xmlContent by remember { mutableStateOf("") }
 
     var showColorDialog by remember { mutableStateOf(false) }
-    var customColorHex by remember { mutableStateOf("#FFD81B60") }
+    var customColorHex by remember { mutableStateOf("#FFE91E63") }
 
     val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -496,32 +535,103 @@ fun EditorScreen(activity: ComponentActivity) {
     if (showColorDialog) {
         val presets = listOf(
             "Rosa" to "#FFE91E63",
+            "Fucsia" to "#FFD500F9",
+            "Magenta" to "#FFC51162",
             "Morado" to "#FF9C27B0",
+            "Violeta" to "#FF673AB7",
+            "Índigo" to "#FF3F51B5",
             "Rojo" to "#FFF44336",
-            "Verde" to "#FF4CAF50",
+            "Coral" to "#FFFF5722",
             "Naranja" to "#FFFF9800",
+            "Ámbar" to "#FFFFC107",
+            "Amarillo" to "#FFFFEB3B",
+            "Lima" to "#FFCDDC39",
+            "Verde" to "#FF4CAF50",
+            "Esmeralda" to "#FF009688",
             "Cian" to "#FF00BCD4",
-            "Dorado" to "#FFFFC107"
+            "Celeste" to "#FF03A9F4",
+            "Azul" to "#FF2196F3",
+            "Gris" to "#FF607D8B",
+            "Carbón" to "#FF263238",
+            "Crema" to "#FFF5F5DC"
         )
+
+        val previewColor = parseComposeColor(customColorHex)
+        val rgbText = rgbReference(customColorHex)
+
         AlertDialog(
             onDismissRequest = { showColorDialog = false },
             title = { Text("Cambiar color azul del sistema") },
             text = {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
-                        "Reemplaza los tonos azules de SystemUI/Ajustes (botones del Panel de control, interruptores, etc.) por el color elegido.",
+                        "Elige un color o escribe su código hex. Se reemplazarán los tonos azules de SystemUI/Ajustes (Panel de control, interruptores, etc.).",
                         fontSize = 11.sp,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
-                    presets.forEach { (name, hex) ->
-                        OutlinedButton(
-                            onClick = { customColorHex = hex },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                        ) {
-                            Text("$name  ($hex)")
-                        }
+
+                    // Vista previa del color
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(previewColor ?: Color.LightGray)
+                            .border(1.dp, Color.Gray, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (previewColor != null) customColorHex.uppercase()
+                            else "Código hex no válido",
+                            color = if (previewColor != null && isDarkColor(previewColor)) Color.White else Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (rgbText != null) rgbText else "Usa #RRGGBB o #AARRGGBB",
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                        textAlign = TextAlign.Center
+                    )
+
+                    // Paleta en 2 columnas
+                    presets.chunked(2).forEach { rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowItems.forEach { (name, hex) ->
+                                val c = parseComposeColor(hex) ?: Color.Gray
+                                val selected = customColorHex.trim().equals(hex, ignoreCase = true)
+                                OutlinedButton(
+                                    onClick = { customColorHex = hex },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selected) c.copy(alpha = 0.22f) else Color.Transparent
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(c)
+                                            .border(1.dp, Color.Gray, CircleShape)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(name, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                            if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(3.dp))
+                    }
+
+                    Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = customColorHex,
                         onValueChange = { customColorHex = it },
@@ -534,7 +644,11 @@ fun EditorScreen(activity: ComponentActivity) {
             confirmButton = {
                 TextButton(onClick = {
                     val dir = extractedDir ?: return@TextButton
-                    val hex = customColorHex
+                    val hex = customColorHex.trim()
+                    if (HwtManager.parseHexColor(hex) == null) {
+                        status = "Código hex no válido. Usa #FFRRGGBB o #RRGGBB"
+                        return@TextButton
+                    }
                     showColorDialog = false
                     busy = true
                     status = "Cambiando color del sistema..."
