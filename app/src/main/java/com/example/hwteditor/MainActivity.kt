@@ -3,16 +3,20 @@ package com.example.hwteditor
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -26,15 +30,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,7 +81,11 @@ object HwtManager {
         "FF297AFF", "FF0072FF", "FF006EFF"
     )
 
-    data class ClockChangeResult(val textChanges: Int, val imageChanges: Int, val changedFiles: List<String>)
+    data class ClockChangeResult(
+        val textChanges: Int,
+        val imageChanges: Int,
+        val changedFiles: List<String>
+    )
 
     fun extract(hwtFile: File, destDir: File) {
         if (destDir.exists()) destDir.deleteRecursively()
@@ -332,13 +349,6 @@ object HwtManager {
 
     // ================= RELOJ: SOLO DÍGITOS / TEXTOS DEL RELOJ =================
 
-    private fun pathLooksLikeLockOrClock(path: String): Boolean {
-        val p = path.lowercase()
-        return p.contains("unlock") || p.contains("lockscreen") ||
-            p.contains("lock_screen") || p.contains("keyguard") ||
-            p.contains("clock") || p.contains("time")
-    }
-
     private fun replaceClockTextColors(text: String, newRgb: String): Pair<String, Int> {
         var count = 0
         val tagRegex = Regex(
@@ -403,7 +413,6 @@ object HwtManager {
             n.contains("six") || n.contains("seven") || n.contains("eight") ||
             n.contains("nine")
         ) return true
-        // Dígitos simples: 0.png, 1.webp, 12.png, colon.png, dot.png
         if (Regex("^[0-9]{1,2}\\.(png|webp)$").matches(n)) return true
         if (n == "colon.png" || n == "colon.webp" || n == "dot.png" || n == "dot.webp") return true
         return false
@@ -455,10 +464,6 @@ object HwtManager {
             val lightRatio = lightGray.toFloat() / opaque
             val colorfulRatio = colorful.toFloat() / opaque
 
-            // Reglas estrictas de sprite de dígito:
-            // - Transparencia real >= 18%
-            // - Mayoría de píxeles claros/blancos >= 45%
-            // - Muy pocos píxeles de colores fuertes <= 12%
             if (transparentRatio < 0.18f || lightRatio < 0.45f || colorfulRatio > 0.12f) {
                 bmp.recycle()
                 return false
@@ -590,7 +595,7 @@ object HwtManager {
                 ZipOutputStream(FileOutputStream(zipFile)).use { zos -> zipDir(work, work, zos) }
             }
         } catch (e: Exception) {
-            // no zip válido, ignorar
+            // ignorar
         } finally {
             work.deleteRecursively()
         }
@@ -607,7 +612,6 @@ object HwtManager {
         var totalImages = 0
         val changed = mutableListOf<String>()
 
-        // 1) Carpeta unlock
         val unlockDir = File(themeDir, "unlock")
         if (unlockDir.exists()) {
             if (unlockDir.isDirectory) {
@@ -621,7 +625,6 @@ object HwtManager {
             }
         }
 
-        // 2) Componentes del sistema con reloj
         themeDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name in COMPONENT_NAMES) {
                 if (isZipFile(file)) {
@@ -632,7 +635,6 @@ object HwtManager {
             }
         }
 
-        // 3) XML sueltos que sean de reloj/bloqueo
         themeDir.walkTopDown().forEach { f ->
             if (f.isFile && f.extension.lowercase() in setOf("xml", "json", "txt") &&
                 f.name != "description.xml" &&
@@ -664,22 +666,13 @@ private fun parseComposeColor(hex: String): Color? {
     }
 }
 
-private fun rgbReference(hex: String): String? {
-    val clean = hex.trim().removePrefix("#")
-    val rgb = when (clean.length) {
-        6 -> clean
-        8 -> clean.substring(2)
-        else -> return null
-    }
-    return try {
-        val r = rgb.substring(0, 2).toInt(16)
-        val g = rgb.substring(2, 4).toInt(16)
-        val b = rgb.substring(4, 6).toInt(16)
-        "RGB: $r, $g, $b"
-    } catch (e: Exception) {
-        null
-    }
+private fun hsvToComposeColor(h: Float, s: Float, v: Float): Color {
+    val argb = AndroidColor.HSVToColor(floatArrayOf(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)))
+    return Color(argb)
 }
+
+private fun argbToHexString(argb: Int): String =
+    String.format(Locale.US, "#%08X", argb)
 
 private fun isDarkColor(color: Color): Boolean {
     val luminance = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
@@ -694,124 +687,274 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ColorPickerDialog(
+fun HsvColorPickerDialog(
     title: String,
     description: String,
     confirmLabel: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    val presets = listOf(
-        "Blanco" to "#FFFFFFFF",
-        "Negro" to "#FF000000",
-        "Rosa" to "#FFE91E63",
-        "Fucsia" to "#FFD500F9",
-        "Magenta" to "#FFC51162",
-        "Morado" to "#FF9C27B0",
-        "Violeta" to "#FF673AB7",
-        "Índigo" to "#FF3F51B5",
-        "Rojo" to "#FFF44336",
-        "Coral" to "#FFFF5722",
-        "Naranja" to "#FFFF9800",
-        "Ámbar" to "#FFFFC107",
-        "Amarillo" to "#FFFFEB3B",
-        "Lima" to "#FFCDDC39",
-        "Verde" to "#FF4CAF50",
-        "Esmeralda" to "#FF009688",
-        "Cian" to "#FF00BCD4",
-        "Celeste" to "#FF03A9F4",
-        "Azul" to "#FF2196F3",
-        "Gris" to "#FF607D8B"
+    var hue by remember { mutableFloatStateOf(330f) }
+    var sat by remember { mutableFloatStateOf(0.85f) }
+    var value by remember { mutableFloatStateOf(0.90f) }
+    var hexText by remember { mutableStateOf("#FFE91E63") }
+
+    val currentColor = hsvToComposeColor(hue, sat, value)
+    val currentArgb = currentColor.toArgb()
+    val r = (currentArgb ushr 16) and 0xFF
+    val g = (currentArgb ushr 8) and 0xFF
+    val b = currentArgb and 0xFF
+
+    fun applyFromArgb(argb: Int) {
+        val hsv = FloatArray(3)
+        AndroidColor.colorToHSV(argb, hsv)
+        hue = hsv[0]
+        sat = hsv[1]
+        value = hsv[2]
+        val opaque = 0xFF000000.toInt() or (argb and 0xFFFFFF)
+        hexText = argbToHexString(opaque)
+    }
+
+    val basicColors = listOf(
+        0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFF44336.toInt(), 0xFFE91E63.toInt(),
+        0xFF9C27B0.toInt(), 0xFF673AB7.toInt(), 0xFF3F51B5.toInt(), 0xFF2196F3.toInt(),
+        0xFF03A9F4.toInt(), 0xFF00BCD4.toInt(), 0xFF009688.toInt(), 0xFF4CAF50.toInt(),
+        0xFF8BC34A.toInt(), 0xFFCDDC39.toInt(), 0xFFFFEB3B.toInt(), 0xFFFFC107.toInt(),
+        0xFFFF9800.toInt(), 0xFFFF5722.toInt(), 0xFF795548.toInt(), 0xFF607D8B.toInt()
     )
 
-    var customColorHex by remember { mutableStateOf("#FFFFFFFF") }
-    val previewColor = parseComposeColor(customColorHex)
-    val rgbText = rgbReference(customColorHex)
-
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(description, fontSize = 11.sp, modifier = Modifier.padding(bottom = 8.dp))
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(description, fontSize = 11.sp)
+                Spacer(Modifier.height(10.dp))
+
+                // Recuadro 2D: Saturación (X) / Brillo (Y)
+                var svSize by remember { mutableStateOf(IntSize.Zero) }
+                val pureHue = hsvToComposeColor(hue, 1f, 1f)
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(170.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(previewColor ?: Color.LightGray)
-                        .border(1.dp, Color.Gray, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (previewColor != null) customColorHex.uppercase() else "Código hex no válido",
-                        color = if (previewColor != null && isDarkColor(previewColor)) Color.White else Color.Black,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-                Text(
-                    text = if (rgbText != null) rgbText else "Usa #RRGGBB o #AARRGGBB",
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                    textAlign = TextAlign.Center
-                )
-
-                presets.chunked(2).forEach { rowItems ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        rowItems.forEach { (name, hex) ->
-                            val c = parseComposeColor(hex) ?: Color.Gray
-                            val selected = customColorHex.trim().equals(hex, ignoreCase = true)
-                            OutlinedButton(
-                                onClick = { customColorHex = hex },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (selected) c.copy(alpha = 0.22f) else Color.Transparent
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(c)
-                                        .border(1.dp, Color.Gray, CircleShape)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(name, fontSize = 11.sp, maxLines = 1)
+                        .border(1.dp, Color.Gray, RoundedCornerShape(10.dp))
+                        .onSizeChanged { svSize = it }
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                if (svSize.width > 0 && svSize.height > 0) {
+                                    sat = (offset.x / svSize.width).coerceIn(0f, 1f)
+                                    value = 1f - (offset.y / svSize.height).coerceIn(0f, 1f)
+                                    val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                    hexText = argbToHexString(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                                }
                             }
                         }
-                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                if (svSize.width > 0 && svSize.height > 0) {
+                                    val pos = change.position
+                                    sat = (pos.x / svSize.width).coerceIn(0f, 1f)
+                                    value = 1f - (pos.y / svSize.height).coerceIn(0f, 1f)
+                                    val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                    hexText = argbToHexString(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                                }
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        // Gradiente horizontal: blanco -> tono puro
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.White, pureHue)
+                            ),
+                            size = size
+                        )
+                        // Gradiente vertical: transparente -> negro
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black)
+                            ),
+                            size = size
+                        )
+                        // Indicador de selección
+                        val cx = sat * size.width
+                        val cy = (1f - value) * size.height
+                        drawCircle(
+                            color = Color.White,
+                            radius = 9f,
+                            center = Offset(cx, cy),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
+                        )
+                        drawCircle(
+                            color = Color.Black,
+                            radius = 10f,
+                            center = Offset(cx, cy),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f)
+                        )
                     }
-                    Spacer(Modifier.height(3.dp))
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Barra de Tono (Hue)
+                var hueWidth by remember { mutableFloatStateOf(1f) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color.Gray, RoundedCornerShape(14.dp))
+                        .onSizeChanged { hueWidth = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                hue = (offset.x / hueWidth).coerceIn(0f, 1f) * 360f
+                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexText = argbToHexString(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                hue = (change.position.x / hueWidth).coerceIn(0f, 1f) * 360f
+                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexText = argbToHexString(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Red, Color.Yellow, Color.Green,
+                                    Color.Cyan, Color.Blue, Color.Magenta, Color.Red
+                                )
+                            ),
+                            size = size
+                        )
+                        val hx = (hue / 360f) * size.width
+                        drawCircle(
+                            color = Color.White,
+                            radius = 11f,
+                            center = Offset(hx, size.height / 2f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
+                        )
+                        drawCircle(
+                            color = Color.Black,
+                            radius = 12f,
+                            center = Offset(hx, size.height / 2f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Vista previa + valores Hue/Sat/Val + RGB
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(currentColor)
+                            .border(1.dp, Color.Gray, RoundedCornerShape(10.dp))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = hexText.uppercase(),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Hue: ${hue.toInt()}   Sat: ${(sat * 100).toInt()}%   Val: ${(value * 100).toInt()}%",
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "Red: $r   Green: $g   Blue: $b",
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text("Colores básicos", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+
+                basicColors.chunked(10).forEach { rowColors ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        rowColors.forEach { argb ->
+                            val c = Color(argb)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c)
+                                    .border(1.dp, Color.Gray, RoundedCornerShape(4.dp))
+                                    .clickable { applyFromArgb(argb) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
 
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
-                    value = customColorHex,
-                    onValueChange = { customColorHex = it },
+                    value = hexText,
+                    onValueChange = { input ->
+                        hexText = input
+                        val parsed = HwtManager.parseHexColor(input)
+                        if (parsed != null) {
+                            applyFromArgb(parsed)
+                        }
+                    },
                     label = { Text("Código hex (#FFRRGGBB)") },
                     singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Cancelar") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val finalHex = argbToHexString(0xFF000000.toInt() or (currentArgb and 0xFFFFFF))
+                        onConfirm(finalHex)
+                    }) {
+                        Text(confirmLabel)
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (HwtManager.parseHexColor(customColorHex) == null) return@TextButton
-                onConfirm(customColorHex.trim())
-            }) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
-    )
+    }
 }
 
 @Composable
@@ -940,14 +1083,14 @@ fun EditorScreen(activity: ComponentActivity) {
     }
 
     if (showSystemColorDialog) {
-        ColorPickerDialog(
+        HsvColorPickerDialog(
             title = "Color de acento del sistema",
-            description = "Reemplaza los tonos azules de SystemUI/Ajustes (Panel de control, interruptores, anillo de pasos, etc.).",
-            confirmLabel = "Aplicar color",
+            description = "Elige cualquier color en el espectro. Reemplaza los tonos azules de SystemUI/Ajustes.",
+            confirmLabel = "Aplicar",
             onDismiss = { showSystemColorDialog = false },
             onConfirm = { hex ->
                 val dir = extractedDir
-                if (dir == null) return@ColorPickerDialog
+                if (dir == null) return@HsvColorPickerDialog
                 showSystemColorDialog = false
                 busy = true
                 status = "Cambiando color del sistema..."
@@ -968,14 +1111,14 @@ fun EditorScreen(activity: ComponentActivity) {
     }
 
     if (showClockColorDialog) {
-        ColorPickerDialog(
+        HsvColorPickerDialog(
             title = "Color de los números del reloj",
-            description = "Solo tiñe los dígitos/sprites del reloj y textos de hora/fecha. No toca el fondo de pantalla ni personajes.",
-            confirmLabel = "Aplicar color",
+            description = "Elige el color exacto para los dígitos del reloj. No toca el fondo de pantalla ni personajes.",
+            confirmLabel = "Aplicar",
             onDismiss = { showClockColorDialog = false },
             onConfirm = { hex ->
                 val dir = extractedDir
-                if (dir == null) return@ColorPickerDialog
+                if (dir == null) return@HsvColorPickerDialog
                 showClockColorDialog = false
                 busy = true
                 status = "Cambiando color del reloj..."
@@ -1045,7 +1188,7 @@ fun EditorScreen(activity: ComponentActivity) {
             onClick = { showClockColorDialog = true },
             enabled = !busy && extractedDir != null,
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Color reloj (solo dígitos)", fontSize = 12.sp) }
+        ) { Text("Color reloj (selector libre)", fontSize = 12.sp) }
 
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
 
