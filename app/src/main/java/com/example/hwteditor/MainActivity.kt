@@ -41,6 +41,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -169,7 +170,7 @@ object HwtManager {
     }
 
     private fun toHexRgb(color: Int): String =
-        String.format("%06X", color and 0xFFFFFF)
+        String.format(Locale.US, "%06X", color and 0xFFFFFF)
 
     private fun argbToLeBytes(color: Int): ByteArray {
         val a = (color ushr 24) and 0xFF
@@ -187,6 +188,16 @@ object HwtManager {
         val g = rgb.substring(2, 4).toInt(16)
         val b = rgb.substring(4, 6).toInt(16)
         return b > 180 && r < 90 && (b - r) > 110 && g < 190
+    }
+
+    private fun isWhiteOrGrayCode(hex: String): Boolean {
+        val rgb = hex.uppercase().takeLast(6)
+        val r = rgb.substring(0, 2).toInt(16)
+        val g = rgb.substring(2, 4).toInt(16)
+        val b = rgb.substring(4, 6).toInt(16)
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        return min >= 180 && (max - min) <= 35
     }
 
     private fun isZipFile(file: File): Boolean {
@@ -351,6 +362,348 @@ object HwtManager {
         tempDir.deleteRecursively()
         return total
     }
+
+    // ================= COLOR DEL RELOJ DE BLOQUEO =================
+
+    private fun pathLooksLikeLockOrClock(path: String): Boolean {
+        val p = path.lowercase()
+        return p.contains("unlock") ||
+            p.contains("lockscreen") ||
+            p.contains("lock_screen") ||
+            p.contains("keyguard") ||
+            p.contains("clock") ||
+            p.contains("time")
+    }
+
+    private fun replaceClockTextColors(text: String, newRgb: String, aggressiveWhite: Boolean): Pair<String, Int> {
+        var count = 0
+        var result = text
+
+        // 1) Etiquetas de color cuyo nombre mencione reloj/hora/bloqueo
+        val tagRegex = Regex(
+            "(<color[^>]*name\\s*=\\s*\"[^\"]*(clock|time|hour|minute|unlock|lock|keyguard|date)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
+            RegexOption.IGNORE_CASE
+        )
+        result = tagRegex.replace(result) { m ->
+            val raw = m.groupValues[3]
+            count++
+            val prefix = m.groupValues[1]
+            val suffix = m.groupValues[4]
+            if (raw.length == 8) {
+                val alpha = raw.substring(0, 2)
+                "$prefix$alpha$newRgb$suffix"
+            } else {
+                "$prefix$newRgb$suffix"
+            }
+        }
+
+        // 2) En archivos propios de bloqueo/reloj, reemplazar también blancos/grises claros
+        if (aggressiveWhite) {
+            val hexRegex = Regex("#([0-9A-Fa-f]{6,8})")
+            result = hexRegex.replace(result) { m ->
+                val raw = m.groupValues[1]
+                if (isWhiteOrGrayCode(raw)) {
+                    count++
+                    if (raw.length == 8) {
+                        val alpha = raw.substring(0, 2)
+                        "#$alpha$newRgb"
+                    } else {
+                        "#$newRgb"
+                    }
+                } else {
+                    m.value
+                }
+            }
+        }
+
+        return result to count
+    }
+
+    private fun processClockTextFile(file: File, newRgb: String, forceAggressive: Boolean): Int {
+        return try {
+            val original = file.readText(Charsets.UTF_8)
+            val lower = original.lowercase()
+            val aggressive = forceAggressive ||
+                (pathLooksLikeLockOrClock(file.path) &&
+                    (file.name.lowercase().contains("unlock") ||
+                     file.name.lowercase().contains("lock") ||
+                     file.name.lowercase().contains("clock") ||
+                     file.name.lowercase().contains("keyguard")))
+            if (!pathLooksLikeLockOrClock(file.path) &&
+                !lower.contains("clock") &&
+                !lower.contains("keyguard") &&
+                !lower.contains("unlock")
+            ) {
+                return 0
+            }
+            val (updated, count) = replaceClockTextColors(original, newRgb, aggressive)
+            if (count > 0) file.writeText(updated, Charsets.UTF_8)
+            count
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun looksLikeClockImage(file: File): Boolean {
+        val name = file.name.lowercase()
+        val path = file.path.lowercase()
+        val isImage = file.extension.lowercase() in IMAGE_EXTS
+        if (!isImage) return false
+
+        val named = name.contains("clock") ||
+            name.contains("time") ||
+            name.contains("hour") ||
+            name.contains("minute") ||
+            name.contains("unlock") ||
+            name.contains("keyguard") ||
+            name.contains("digit") ||
+            name.contains("number") ||
+            Regex("^[0-9]\\.(png|webp)$").matches(name) ||
+            name.startsWith("num") ||
+            name.startsWith("clock_") ||
+            name.startsWith("time_")
+
+        return named || (path.contains("/unlock/") && !name.contains("wallpaper") && !name.contains("bg"))
+    }
+
+    private fun recolorClockBitmap(file: File, targetColor: Int): Boolean {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+
+            var sample = 1
+            while ((bounds.outWidth / sample) > 1500 || (bounds.outHeight / sample) > 1500) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return false
+
+            val w = bmp.width
+            val h = bmp.height
+            val pixels = IntArray(w * h)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+
+            var transparentCount = 0
+            var lightGrayCount = 0
+            var opaqueCount = 0
+
+            for (px in pixels) {
+                val a = (px ushr 24) and 0xFF
+                if (a < 12) {
+                    transparentCount++
+                } else {
+                    opaqueCount++
+                    val r = (px ushr 16) and 0xFF
+                    val g = (px ushr 8) and 0xFF
+                    val b = px and 0xFF
+                    val max = maxOf(r, g, b)
+                    val min = minOf(r, g, b)
+                    if (min >= 170 && (max - min) <= 45) {
+                        lightGrayCount++
+                    }
+                }
+            }
+
+            val total = w * h
+            val transparentRatio = transparentCount.toFloat() / total
+            val lightRatio = if (opaqueCount > 0) lightGrayCount.toFloat() / opaqueCount else 0f
+
+            // Solo recolorear si es un sprite con transparencia o una imagen casi monocroma clara
+            val isSprite = transparentRatio >= 0.15f || (looksLikeClockImage(file) && transparentRatio >= 0.02f)
+            val isMonochromeLight = lightRatio >= 0.55f
+            if (!isSprite && !isMonochromeLight) {
+                bmp.recycle()
+                return false
+            }
+
+            val tr = (targetColor ushr 16) and 0xFF
+            val tg = (targetColor ushr 8) and 0xFF
+            val tb = targetColor and 0xFF
+
+            var changed = 0
+            for (i in pixels.indices) {
+                val px = pixels[i]
+                val a = (px ushr 24) and 0xFF
+                if (a < 12) continue
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b)
+                val max = maxOf(r, g, b)
+                val min = minOf(r, g, b)
+                val sat = max - min
+
+                if (sat <= 55) {
+                    val nr: Int
+                    val ng: Int
+                    val nb: Int
+                    if (lum < 35f) {
+                        // Conservar sombras negras
+                        nr = r; ng = g; nb = b
+                    } else if (lum > 210f) {
+                        nr = tr; ng = tg; nb = tb
+                    } else {
+                        val factor = (lum / 255f).coerceIn(0f, 1f)
+                        nr = (tr * factor).toInt().coerceIn(0, 255)
+                        ng = (tg * factor).toInt().coerceIn(0, 255)
+                        nb = (tb * factor).toInt().coerceIn(0, 255)
+                    }
+                    pixels[i] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    if (nr != r || ng != g || nb != b) changed++
+                }
+            }
+
+            if (changed == 0) {
+                bmp.recycle()
+                return false
+            }
+
+            val outBitmap = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+            bmp.recycle()
+            val format = when (file.extension.lowercase()) {
+                "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
+                "webp" -> Bitmap.CompressFormat.WEBP
+                else -> Bitmap.CompressFormat.PNG
+            }
+            FileOutputStream(file).use { fos ->
+                outBitmap.compress(format, 100, fos)
+            }
+            outBitmap.recycle()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun processClockDir(dir: File, newRgb: String, newColor: Int): Int {
+        var total = 0
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                val ext = f.extension.lowercase()
+                val name = f.name.lowercase()
+                when {
+                    ext in setOf("xml", "json", "txt") -> {
+                        total += processClockTextFile(f, newRgb, forceAggressive = pathLooksLikeLockOrClock(f.path))
+                    }
+                    name == "resources.arsc" || name.endsWith(".arsc") -> {
+                        // No tocar binario genérico aquí salvo si está en carpeta de bloqueo
+                        if (pathLooksLikeLockOrClock(f.path)) {
+                            total += replaceInBinaryFile(f, newColor)
+                        }
+                    }
+                    ext in IMAGE_EXTS -> {
+                        if (looksLikeClockImage(f)) {
+                            if (recolorClockBitmap(f, newColor)) total++
+                        }
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    private fun processClockNestedZip(zipFile: File, tempRoot: File, newRgb: String, newColor: Int, forceLock: Boolean): Int {
+        var total = 0
+        val work = File(tempRoot, "clock_" + zipFile.name.hashCode()).apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(work, entry.name)
+                    if (!outFile.canonicalPath.startsWith(work.canonicalPath)) {
+                        zis.closeEntry(); entry = zis.nextEntry; continue
+                    }
+                    if (entry.isDirectory) outFile.mkdirs()
+                    else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            total += processClockDir(work, newRgb, newColor)
+
+            if (total > 0) {
+                ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                    zipDir(work, work, zos)
+                }
+            }
+        } catch (e: Exception) {
+            if (forceLock) {
+                total += replaceInBinaryFile(zipFile, newColor)
+            }
+        } finally {
+            work.deleteRecursively()
+        }
+        return total
+    }
+
+    fun replaceClockColor(themeDir: File, tempDir: File, newColorHex: String): Int {
+        val parsed = parseHexColor(newColorHex) ?: return 0
+        val newRgb = toHexRgb(parsed)
+        if (tempDir.exists()) tempDir.deleteRecursively()
+        tempDir.mkdirs()
+
+        var total = 0
+
+        // 1) Carpeta unlock / archivos raíz de bloqueo
+        val unlockDir = File(themeDir, "unlock")
+        if (unlockDir.exists()) {
+            if (unlockDir.isDirectory) {
+                total += processClockDir(unlockDir, newRgb, parsed)
+            } else if (isZipFile(unlockDir)) {
+                total += processClockNestedZip(unlockDir, tempDir, newRgb, parsed, forceLock = true)
+            } else {
+                total += replaceInBinaryFile(unlockDir, parsed)
+            }
+        }
+
+        // 2) Componentes que pueden contener estilos de reloj (systemui, framework-res-hwext, etc.)
+        themeDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                val name = file.name
+                if (name in COMPONENT_NAMES) {
+                    if (isZipFile(file)) {
+                        total += processClockNestedZip(file, tempDir, newRgb, parsed, forceLock = false)
+                    } else {
+                        total += replaceInBinaryFile(file, parsed)
+                    }
+                } else if (file.extension.lowercase() in setOf("xml", "json", "txt") &&
+                    name != "description.xml"
+                ) {
+                    total += processClockTextFile(file, newRgb, forceAggressive = pathLooksLikeLockOrClock(file.path))
+                }
+            }
+        }
+
+        // 3) Otros XML de bloqueo en subcarpetas
+        themeDir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                val path = f.path.lowercase()
+                val ext = f.extension.lowercase()
+                if (ext in setOf("xml", "json", "txt") &&
+                    path.contains("lock") &&
+                    !path.contains("/unlock/") &&
+                    f.name != "description.xml"
+                ) {
+                    total += processClockTextFile(f, newRgb, forceAggressive = true)
+                }
+            }
+        }
+
+        tempDir.deleteRecursively()
+        return total
+    }
 }
 
 private fun parseComposeColor(hex: String): Color? {
@@ -396,6 +749,134 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+fun ColorPickerDialog(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val presets = listOf(
+        "Blanco" to "#FFFFFFFF",
+        "Negro" to "#FF000000",
+        "Rosa" to "#FFE91E63",
+        "Fucsia" to "#FFD500F9",
+        "Magenta" to "#FFC51162",
+        "Morado" to "#FF9C27B0",
+        "Violeta" to "#FF673AB7",
+        "Índigo" to "#FF3F51B5",
+        "Rojo" to "#FFF44336",
+        "Coral" to "#FFFF5722",
+        "Naranja" to "#FFFF9800",
+        "Ámbar" to "#FFFFC107",
+        "Amarillo" to "#FFFFEB3B",
+        "Lima" to "#FFCDDC39",
+        "Verde" to "#FF4CAF50",
+        "Esmeralda" to "#FF009688",
+        "Cian" to "#FF00BCD4",
+        "Celeste" to "#FF03A9F4",
+        "Azul" to "#FF2196F3",
+        "Gris" to "#FF607D8B"
+    )
+
+    var customColorHex by remember { mutableStateOf("#FFFFFFFF") }
+    val previewColor = parseComposeColor(customColorHex)
+    val rgbText = rgbReference(customColorHex)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    description,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(previewColor ?: Color.LightGray)
+                        .border(1.dp, Color.Gray, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (previewColor != null) customColorHex.uppercase()
+                        else "Código hex no válido",
+                        color = if (previewColor != null && isDarkColor(previewColor)) Color.White else Color.Black,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+                Text(
+                    text = if (rgbText != null) rgbText else "Usa #RRGGBB o #AARRGGBB",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                    textAlign = TextAlign.Center
+                )
+
+                presets.chunked(2).forEach { rowItems ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        rowItems.forEach { (name, hex) ->
+                            val c = parseComposeColor(hex) ?: Color.Gray
+                            val selected = customColorHex.trim().equals(hex, ignoreCase = true)
+                            OutlinedButton(
+                                onClick = { customColorHex = hex },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) c.copy(alpha = 0.22f) else Color.Transparent
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(c)
+                                        .border(1.dp, Color.Gray, CircleShape)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(name, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(3.dp))
+                }
+
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = customColorHex,
+                    onValueChange = { customColorHex = it },
+                    label = { Text("Código hex (#FFRRGGBB)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (HwtManager.parseHexColor(customColorHex) == null) return@TextButton
+                onConfirm(customColorHex.trim())
+            }) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
 fun EditorScreen(activity: ComponentActivity) {
     val scope = rememberCoroutineScope()
     var extractedDir by remember { mutableStateOf<File?>(null) }
@@ -409,8 +890,8 @@ fun EditorScreen(activity: ComponentActivity) {
     var showXmlDialog by remember { mutableStateOf(false) }
     var xmlContent by remember { mutableStateOf("") }
 
-    var showColorDialog by remember { mutableStateOf(false) }
-    var customColorHex by remember { mutableStateOf("#FFE91E63") }
+    var showSystemColorDialog by remember { mutableStateOf(false) }
+    var showClockColorDialog by remember { mutableStateOf(false) }
 
     val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -532,152 +1013,72 @@ fun EditorScreen(activity: ComponentActivity) {
         )
     }
 
-    if (showColorDialog) {
-        val presets = listOf(
-            "Rosa" to "#FFE91E63",
-            "Fucsia" to "#FFD500F9",
-            "Magenta" to "#FFC51162",
-            "Morado" to "#FF9C27B0",
-            "Violeta" to "#FF673AB7",
-            "Índigo" to "#FF3F51B5",
-            "Rojo" to "#FFF44336",
-            "Coral" to "#FFFF5722",
-            "Naranja" to "#FFFF9800",
-            "Ámbar" to "#FFFFC107",
-            "Amarillo" to "#FFFFEB3B",
-            "Lima" to "#FFCDDC39",
-            "Verde" to "#FF4CAF50",
-            "Esmeralda" to "#FF009688",
-            "Cian" to "#FF00BCD4",
-            "Celeste" to "#FF03A9F4",
-            "Azul" to "#FF2196F3",
-            "Gris" to "#FF607D8B",
-            "Carbón" to "#FF263238",
-            "Crema" to "#FFF5F5DC"
+    if (showSystemColorDialog) {
+        ColorPickerDialog(
+            title = "Color de acento del sistema",
+            description = "Reemplaza los tonos azules de SystemUI/Ajustes (botones del Panel de control, interruptores, etc.) por el color elegido.",
+            confirmLabel = "Aplicar color",
+            onDismiss = { showSystemColorDialog = false },
+            onConfirm = { hex ->
+                val dir = extractedDir
+                if (dir == null) return@ColorPickerDialog
+                showSystemColorDialog = false
+                busy = true
+                status = "Cambiando color del sistema..."
+                scope.launch {
+                    try {
+                        val changes = withContext(Dispatchers.IO) {
+                            HwtManager.replaceAccentColor(
+                                dir,
+                                File(activity.cacheDir, "tmp_color"),
+                                hex
+                            )
+                        }
+                        status = if (changes > 0)
+                            "Color del sistema actualizado ($changes cambios) ✅ Ahora toca Guardar .hwt"
+                        else
+                            "No se encontraron códigos azules para cambiar"
+                    } catch (e: Exception) {
+                        status = "Error al cambiar color: ${e.message}"
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
         )
+    }
 
-        val previewColor = parseComposeColor(customColorHex)
-        val rgbText = rgbReference(customColorHex)
-
-        AlertDialog(
-            onDismissRequest = { showColorDialog = false },
-            title = { Text("Cambiar color azul del sistema") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        "Elige un color o escribe su código hex. Se reemplazarán los tonos azules de SystemUI/Ajustes (Panel de control, interruptores, etc.).",
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-
-                    // Vista previa del color
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(previewColor ?: Color.LightGray)
-                            .border(1.dp, Color.Gray, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (previewColor != null) customColorHex.uppercase()
-                            else "Código hex no válido",
-                            color = if (previewColor != null && isDarkColor(previewColor)) Color.White else Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                    Text(
-                        text = if (rgbText != null) rgbText else "Usa #RRGGBB o #AARRGGBB",
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                        textAlign = TextAlign.Center
-                    )
-
-                    // Paleta en 2 columnas
-                    presets.chunked(2).forEach { rowItems ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            rowItems.forEach { (name, hex) ->
-                                val c = parseComposeColor(hex) ?: Color.Gray
-                                val selected = customColorHex.trim().equals(hex, ignoreCase = true)
-                                OutlinedButton(
-                                    onClick = { customColorHex = hex },
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (selected) c.copy(alpha = 0.22f) else Color.Transparent
-                                    )
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(c)
-                                            .border(1.dp, Color.Gray, CircleShape)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(name, fontSize = 11.sp, maxLines = 1)
-                                }
-                            }
-                            if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+    if (showClockColorDialog) {
+        ColorPickerDialog(
+            title = "Color de los números del reloj",
+            description = "Cambia el color de los dígitos del reloj en la pantalla de bloqueo (XML de unlock/keyguard y sprites de números en la carpeta unlock).",
+            confirmLabel = "Aplicar color",
+            onDismiss = { showClockColorDialog = false },
+            onConfirm = { hex ->
+                val dir = extractedDir
+                if (dir == null) return@ColorPickerDialog
+                showClockColorDialog = false
+                busy = true
+                status = "Cambiando color del reloj..."
+                scope.launch {
+                    try {
+                        val changes = withContext(Dispatchers.IO) {
+                            HwtManager.replaceClockColor(
+                                dir,
+                                File(activity.cacheDir, "tmp_clock"),
+                                hex
+                            )
                         }
-                        Spacer(Modifier.height(3.dp))
+                        refreshKey++
+                        status = if (changes > 0)
+                            "Reloj actualizado ($changes cambios) ✅ Ahora toca Guardar .hwt"
+                        else
+                            "No se encontraron colores/imágenes de reloj para cambiar"
+                    } catch (e: Exception) {
+                        status = "Error al cambiar color del reloj: ${e.message}"
+                    } finally {
+                        busy = false
                     }
-
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = customColorHex,
-                        onValueChange = { customColorHex = it },
-                        label = { Text("Código hex (#FFRRGGBB)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val dir = extractedDir ?: return@TextButton
-                    val hex = customColorHex.trim()
-                    if (HwtManager.parseHexColor(hex) == null) {
-                        status = "Código hex no válido. Usa #FFRRGGBB o #RRGGBB"
-                        return@TextButton
-                    }
-                    showColorDialog = false
-                    busy = true
-                    status = "Cambiando color del sistema..."
-                    scope.launch {
-                        try {
-                            val changes = withContext(Dispatchers.IO) {
-                                HwtManager.replaceAccentColor(
-                                    dir,
-                                    File(activity.cacheDir, "tmp_color"),
-                                    hex
-                                )
-                            }
-                            status = if (changes > 0)
-                                "Color actualizado ($changes cambios) ✅ Ahora toca Guardar .hwt"
-                            else
-                                "No se encontraron códigos azules para cambiar"
-                        } catch (e: Exception) {
-                            status = "Error al cambiar color: ${e.message}"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }) {
-                    Text("Aplicar color")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showColorDialog = false }) {
-                    Text("Cancelar")
                 }
             }
         )
@@ -733,12 +1134,22 @@ fun EditorScreen(activity: ComponentActivity) {
             }
 
             OutlinedButton(
-                onClick = { showColorDialog = true },
+                onClick = { showSystemColorDialog = true },
                 enabled = !busy && extractedDir != null,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Cambiar color", fontSize = 12.sp)
+                Text("Color sistema", fontSize = 12.sp)
             }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        OutlinedButton(
+            onClick = { showClockColorDialog = true },
+            enabled = !busy && extractedDir != null,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Color reloj (números de bloqueo)", fontSize = 12.sp)
         }
 
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
