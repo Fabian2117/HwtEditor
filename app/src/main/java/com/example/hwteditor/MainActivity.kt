@@ -1,5 +1,6 @@
 package com.example.hwteditor
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -98,6 +100,20 @@ object ThemesFolderManager {
         return Uri.parse(s)
     }
 
+    fun queryDisplayName(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun listHwt(context: Context, treeUri: Uri): List<FolderThemeItem> {
         val result = mutableListOf<FolderThemeItem>()
         try {
@@ -140,8 +156,13 @@ object ThemesFolderManager {
 
     fun overwriteDocument(context: Context, docUri: Uri, sourceFile: File): Boolean {
         return try {
-            context.contentResolver.openOutputStream(docUri, "wt")?.use { out ->
-                sourceFile.inputStream().use { it.copyTo(out) }
+            val out = context.contentResolver.openOutputStream(docUri, "wt")
+                ?: context.contentResolver.openOutputStream(docUri, "rwt")
+                ?: context.contentResolver.openOutputStream(docUri, "w")
+                ?: return false
+            out.use { o ->
+                sourceFile.inputStream().use { it.copyTo(o) }
+                o.flush()
             }
             true
         } catch (_: Exception) {
@@ -178,10 +199,16 @@ object ThemeRepository {
         hwtFile: File,
         title: String,
         sysColor: String?,
-        clockColor: String?
+        clockColor: String?,
+        preferredFileName: String? = null
     ): File {
-        val safe = title.replace(Regex("[^a-zA-Z0-9_\\- ]"), "_").trim().ifEmpty { "tema" }
-        val dest = File(themesDir(context), "$safe.hwt")
+        val base = preferredFileName
+            ?.takeIf { it.endsWith(".hwt", ignoreCase = true) }
+            ?.removeSuffix(".hwt")
+            ?.removeSuffix(".HWT")
+            ?.takeIf { it.isNotBlank() }
+            ?: title.replace(Regex("[^a-zA-Z0-9_\\- ]"), "_").trim().ifEmpty { "tema" }
+        val dest = File(themesDir(context), "$base.hwt")
         hwtFile.copyTo(dest, overwrite = true)
         val p = prefs(context)
         p.edit()
@@ -1357,6 +1384,9 @@ fun EditorScreen(activity: ComponentActivity) {
     var activeThemeFile by remember { mutableStateOf<File?>(null) }
     var activeFolderDocUri by remember { mutableStateOf<Uri?>(null) }
     var activeFolderName by remember { mutableStateOf<String?>(null) }
+    var activeSourceDocUri by remember { mutableStateOf<Uri?>(null) }
+    var originalFileName by remember { mutableStateOf("mytheme.hwt") }
+
     var currentTitle by remember { mutableStateOf("mytheme") }
     var currentSysColor by remember { mutableStateOf<String?>(null) }
     var currentClockColor by remember { mutableStateOf<String?>(null) }
@@ -1393,6 +1423,8 @@ fun EditorScreen(activity: ComponentActivity) {
         internalFile: File?,
         folderDocUri: Uri?,
         folderDocName: String?,
+        sourceDocUri: Uri?,
+        originalName: String,
         fallbackTitle: String,
         sysColor: String?,
         clockColor: String?
@@ -1403,12 +1435,15 @@ fun EditorScreen(activity: ComponentActivity) {
         activeThemeFile = internalFile
         activeFolderDocUri = folderDocUri
         activeFolderName = folderDocName
+        activeSourceDocUri = sourceDocUri
+        originalFileName = originalName
         currentTitle = HwtManager.readThemeTitle(dest) ?: fallbackTitle
         currentSysColor = sysColor
         currentClockColor = clockColor
         refreshKey++
         val source = when {
             folderDocName != null -> "Huawei/Themes: $folderDocName"
+            sourceDocUri != null -> "Archivo: $originalName"
             internalFile != null -> "App: ${internalFile.name}"
             else -> "Archivo externo"
         }
@@ -1448,6 +1483,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     internalFile = null,
                     folderDocUri = item.uri,
                     folderDocName = item.name,
+                    sourceDocUri = null,
+                    originalName = item.name,
                     fallbackTitle = detectedTitle,
                     sysColor = savedMeta?.first,
                     clockColor = savedMeta?.second
@@ -1474,6 +1511,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     internalFile = info.file,
                     folderDocUri = null,
                     folderDocName = null,
+                    sourceDocUri = null,
+                    originalName = info.file.name,
                     fallbackTitle = info.title,
                     sysColor = info.sysColor,
                     clockColor = info.clockColor
@@ -1487,8 +1526,15 @@ fun EditorScreen(activity: ComponentActivity) {
         }
     }
 
-    val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
+    val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        try {
+            activity.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {}
         busy = true
         status = "Extrayendo tema..."
         scope.launch {
@@ -1504,11 +1550,15 @@ fun EditorScreen(activity: ComponentActivity) {
                 }
                 val detectedTitle = withContext(Dispatchers.IO) { HwtManager.readThemeTitle(dest) } ?: "mytheme"
                 val savedMeta = ThemeRepository.findMetaByTitle(activity, detectedTitle)
+                val displayName = ThemesFolderManager.queryDisplayName(activity, uri)
+                    ?: "${detectedTitle}.hwt"
                 loadExtractedTheme(
                     dest = dest,
                     internalFile = null,
                     folderDocUri = null,
                     folderDocName = null,
+                    sourceDocUri = uri,
+                    originalName = displayName,
                     fallbackTitle = detectedTitle,
                     sysColor = savedMeta?.first,
                     clockColor = savedMeta?.second
@@ -1519,6 +1569,19 @@ fun EditorScreen(activity: ComponentActivity) {
                 busy = false
             }
         }
+    }
+
+    fun launchOpenHwt() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        pickHwt.launch(intent)
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1545,7 +1608,7 @@ fun EditorScreen(activity: ComponentActivity) {
         uri ?: return@rememberLauncherForActivityResult
         val dir = extractedDir ?: return@rememberLauncherForActivityResult
         busy = true
-        status = "Exportando .hwt..."
+        status = "Exportando copia .hwt..."
         scope.launch {
             try {
                 val outHwt = File(activity.cacheDir, "work/theme_out.hwt")
@@ -1556,92 +1619,146 @@ fun EditorScreen(activity: ComponentActivity) {
                         outHwt.inputStream().use { it.copyTo(out) }
                     }
                     val internal = ThemeRepository.saveTheme(
-                        activity, outHwt, titleForSave, currentSysColor, currentClockColor
+                        activity,
+                        outHwt,
+                        titleForSave,
+                        currentSysColor,
+                        currentClockColor,
+                        preferredFileName = originalFileName
                     )
                     activeThemeFile = internal
                     currentTitle = titleForSave
                 }
                 reloadSavedThemes()
-                status = "Exportado y guardado en app ✅ ($titleForSave)"
+                status = "Copia exportada y guardada en app ✅ ($titleForSave)"
             } catch (e: Exception) {
-                status = "Error al guardar: ${e.message}"
+                status = "Error al exportar: ${e.message}"
             } finally {
                 busy = false
             }
         }
     }
 
-    fun updateActiveThemeInApp() {
+    fun saveToAppOnly() {
         val dir = extractedDir ?: return
         scope.launch {
             busy = true
-            status = "Actualizando tema guardado en app..."
+            status = "Guardando en biblioteca de la app..."
             try {
-                val outHwt = File(activity.cacheDir, "work/theme_update.hwt")
+                val outHwt = File(activity.cacheDir, "work/theme_app.hwt")
                 val titleNow = HwtManager.readThemeTitle(dir) ?: currentTitle
                 withContext(Dispatchers.IO) {
                     HwtManager.repack(dir, outHwt)
-                    val target = activeThemeFile
-                    if (target != null && target.exists()) {
-                        outHwt.copyTo(target, overwrite = true)
-                        ThemeRepository.updateMeta(activity, target, currentSysColor, currentClockColor)
-                        val p = activity.getSharedPreferences("hwt_editor_prefs", Context.MODE_PRIVATE)
-                        p.edit().putString("title_${target.name}", titleNow).apply()
-                    } else {
-                        val saved = ThemeRepository.saveTheme(
-                            activity, outHwt, titleNow, currentSysColor, currentClockColor
-                        )
-                        activeThemeFile = saved
-                    }
-                    currentTitle = titleNow
+                    val saved = ThemeRepository.saveTheme(
+                        activity,
+                        outHwt,
+                        titleNow,
+                        currentSysColor,
+                        currentClockColor,
+                        preferredFileName = originalFileName
+                    )
+                    activeThemeFile = saved
                 }
+                currentTitle = titleNow
                 reloadSavedThemes()
-                status = "Actualizado en biblioteca de la app ✅"
+                status = "Guardado en app ✅ (${activeThemeFile?.name})"
             } catch (e: Exception) {
-                status = "Error al actualizar: ${e.message}"
+                status = "Error al guardar en app: ${e.message}"
             } finally {
                 busy = false
             }
         }
     }
 
-    fun saveDirectToThemesFolder() {
+    fun overwriteTheme() {
         val dir = extractedDir ?: return
-        val docUri = activeFolderDocUri
-        val docName = activeFolderName
-        if (docUri == null || docName == null) {
-            status = "Este tema no se abrió desde la carpeta Huawei/Themes"
-            return
-        }
         scope.launch {
             busy = true
-            status = "Guardando directo en Huawei/Themes/$docName..."
+            status = "Sobrescribiendo tema..."
             try {
-                val outHwt = File(activity.cacheDir, "work/theme_direct.hwt")
+                val outHwt = File(activity.cacheDir, "work/theme_overwrite.hwt")
                 val titleNow = HwtManager.readThemeTitle(dir) ?: currentTitle
-                val backupFile = withContext(Dispatchers.IO) {
-                    ThemesFolderManager.backupOriginal(activity, docUri, docName)
-                }
-                val ok = withContext(Dispatchers.IO) {
-                    HwtManager.repack(dir, outHwt)
-                    ThemesFolderManager.overwriteDocument(activity, docUri, outHwt)
-                }
-                if (ok) {
-                    // Guardar también una copia en la biblioteca de la app
-                    withContext(Dispatchers.IO) {
-                        ThemeRepository.saveTheme(
-                            activity, outHwt, titleNow, currentSysColor, currentClockColor
-                        )
+                withContext(Dispatchers.IO) { HwtManager.repack(dir, outHwt) }
+
+                var overwrittenTarget: String? = null
+                var backupName: String? = null
+
+                // 1) Intentar con el documento original directo (carpeta o archivo abierto)
+                val directUri = activeFolderDocUri ?: activeSourceDocUri
+                val directName = activeFolderName ?: originalFileName
+
+                if (directUri != null) {
+                    val ok = withContext(Dispatchers.IO) {
+                        val b = ThemesFolderManager.backupOriginal(activity, directUri, directName)
+                        backupName = b?.name
+                        ThemesFolderManager.overwriteDocument(activity, directUri, outHwt)
                     }
-                    reloadSavedThemes()
-                    reloadFolderThemes()
-                    val backupMsg = backupFile?.let { " • Backup: ${it.name}" } ?: ""
-                    status = "Reemplazado en Huawei/Themes/$docName ✅$backupMsg"
+                    if (ok) overwrittenTarget = directName
+                }
+
+                // 2) Si no se pudo, buscar por nombre original en la carpeta Huawei/Themes vinculada
+                if (overwrittenTarget == null && treeUri != null) {
+                    val match = withContext(Dispatchers.IO) {
+                        ThemesFolderManager.listHwt(activity, treeUri!!)
+                            .firstOrNull { it.name.equals(originalFileName, ignoreCase = true) }
+                    }
+                    if (match != null) {
+                        val ok = withContext(Dispatchers.IO) {
+                            val b = ThemesFolderManager.backupOriginal(activity, match.uri, match.name)
+                            backupName = b?.name
+                            ThemesFolderManager.overwriteDocument(activity, match.uri, outHwt)
+                        }
+                        if (ok) {
+                            overwrittenTarget = match.name
+                            activeFolderDocUri = match.uri
+                            activeFolderName = match.name
+                        }
+                    }
+                }
+
+                // 3) Si no hay carpeta externa pero hay archivo interno, sobrescribirlo
+                if (overwrittenTarget == null) {
+                    val internalTarget = activeThemeFile
+                        ?: File(ThemeRepository.themesDir(activity), originalFileName)
+                            .takeIf { it.exists() }
+                    if (internalTarget != null && internalTarget.exists()) {
+                        withContext(Dispatchers.IO) {
+                            outHwt.copyTo(internalTarget, overwrite = true)
+                            ThemeRepository.updateMeta(
+                                activity, internalTarget, currentSysColor, currentClockColor
+                            )
+                        }
+                        activeThemeFile = internalTarget
+                        overwrittenTarget = internalTarget.name
+                    }
+                }
+
+                // 4) Actualizar biblioteca interna sin duplicar
+                val internalFile = withContext(Dispatchers.IO) {
+                    val f = ThemeRepository.saveTheme(
+                        activity,
+                        outHwt,
+                        titleNow,
+                        currentSysColor,
+                        currentClockColor,
+                        preferredFileName = originalFileName
+                    )
+                    activeThemeFile = f
+                    f
+                }
+
+                currentTitle = titleNow
+                reloadSavedThemes()
+                reloadFolderThemes()
+
+                status = if (overwrittenTarget != null) {
+                    val b = backupName?.let { " • Backup: $it" } ?: ""
+                    "Sobrescrito: $overwrittenTarget ✅$b"
                 } else {
-                    status = "No se pudo sobrescribir $docName (revisa permiso de carpeta)"
+                    "Guardado en app (${internalFile.name}) ✅ Vincula Huawei/Themes para sobrescribir ahí"
                 }
             } catch (e: Exception) {
-                status = "Error al guardar en Themes: ${e.message}"
+                status = "Error al sobrescribir: ${e.message}"
             } finally {
                 busy = false
             }
@@ -1679,7 +1796,7 @@ fun EditorScreen(activity: ComponentActivity) {
             text = {
                 Column {
                     Text(
-                        "Cambia <title> y <title-cn> por un nombre único (ej. Reze3 Mod).",
+                        "Cambia <title> y <title-cn> por un nombre único si quieres que aparezca distinto en la app de Temas.",
                         fontSize = 11.sp,
                         modifier = Modifier.padding(bottom = 6.dp)
                     )
@@ -1790,12 +1907,18 @@ fun EditorScreen(activity: ComponentActivity) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 6.dp)
             ) {
-                Text(
-                    text = "Tema: $currentTitle",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tema: $currentTitle",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Archivo: $originalFileName" +
+                            if (activeFolderDocUri != null) " (Huawei/Themes)" else "",
+                        fontSize = 10.sp
+                    )
+                }
                 val sysC = currentSysColor?.let { parseComposeColor(it) } ?: Color.LightGray
                 val clkC = currentClockColor?.let { parseComposeColor(it) } ?: Color.LightGray
                 Box(
@@ -1849,7 +1972,7 @@ fun EditorScreen(activity: ComponentActivity) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
-                onClick = { pickHwt.launch(arrayOf("*/*")) },
+                onClick = { launchOpenHwt() },
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
@@ -1891,33 +2014,36 @@ fun EditorScreen(activity: ComponentActivity) {
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Si el tema viene de Huawei/Themes, mostrar botón de sobrescritura directa
-        if (activeFolderDocUri != null) {
-            Button(
-                onClick = { saveDirectToThemesFolder() },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
-            ) {
-                Text("Guardar directo en Huawei/Themes (${activeFolderName ?: ""})", fontSize = 11.sp)
-            }
-            Spacer(modifier = Modifier.height(6.dp))
+        Button(
+            onClick = { overwriteTheme() },
+            enabled = !busy && extractedDir != null,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+        ) {
+            Text(
+                if (activeFolderDocUri != null || activeSourceDocUri != null)
+                    "Sobrescribir tema original ($originalFileName)"
+                else "Sobrescribir tema",
+                fontSize = 12.sp
+            )
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
-                onClick = { updateActiveThemeInApp() },
+                onClick = { saveToAppOnly() },
                 enabled = !busy && extractedDir != null,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-            ) { Text("Actualizar app", fontSize = 11.sp) }
+            ) { Text("Guardar en app", fontSize = 11.sp) }
 
-            Button(
-                onClick = { saveHwt.launch("mytheme.hwt") },
+            OutlinedButton(
+                onClick = { saveHwt.launch(originalFileName) },
                 enabled = !busy && extractedDir != null,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-            ) { Text("Exportar .hwt", fontSize = 11.sp) }
+            ) { Text("Exportar copia", fontSize = 11.sp) }
         }
 
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
