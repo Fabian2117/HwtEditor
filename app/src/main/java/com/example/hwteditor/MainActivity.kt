@@ -70,6 +70,7 @@ data class SavedThemeInfo(
     val title: String,
     val sysColor: String?,
     val clockColor: String?,
+    val dateColor: String?,
     val modified: Long
 )
 
@@ -192,6 +193,7 @@ object ThemeRepository {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun sysKey(fileName: String) = "sys_$fileName"
     private fun clockKey(fileName: String) = "clock_$fileName"
+    private fun dateKey(fileName: String) = "date_$fileName"
     private fun titleKey(fileName: String) = "title_$fileName"
 
     fun saveTheme(
@@ -200,6 +202,7 @@ object ThemeRepository {
         title: String,
         sysColor: String?,
         clockColor: String?,
+        dateColor: String?,
         preferredFileName: String? = null
     ): File {
         val base = preferredFileName
@@ -215,15 +218,23 @@ object ThemeRepository {
             .putString(titleKey(dest.name), title)
             .putString(sysKey(dest.name), sysColor)
             .putString(clockKey(dest.name), clockColor)
+            .putString(dateKey(dest.name), dateColor)
             .apply()
         return dest
     }
 
-    fun updateMeta(context: Context, hwtFile: File, sysColor: String?, clockColor: String?) {
+    fun updateMeta(
+        context: Context,
+        hwtFile: File,
+        sysColor: String?,
+        clockColor: String?,
+        dateColor: String?
+    ) {
         val p = prefs(context)
         p.edit()
             .putString(sysKey(hwtFile.name), sysColor)
             .putString(clockKey(hwtFile.name), clockColor)
+            .putString(dateKey(hwtFile.name), dateColor)
             .apply()
     }
 
@@ -237,6 +248,7 @@ object ThemeRepository {
                     title = p.getString(titleKey(f.name), null) ?: f.nameWithoutExtension,
                     sysColor = p.getString(sysKey(f.name), null),
                     clockColor = p.getString(clockKey(f.name), null),
+                    dateColor = p.getString(dateKey(f.name), null),
                     modified = f.lastModified()
                 )
             }
@@ -244,14 +256,18 @@ object ThemeRepository {
             ?: emptyList()
     }
 
-    fun findMetaByTitle(context: Context, title: String): Pair<String?, String?>? {
+    fun findMetaByTitle(context: Context, title: String): Triple<String?, String?, String?>? {
         val p = prefs(context)
         val dir = themesDir(context)
         val match = dir.listFiles { f -> f.isFile && f.extension.equals("hwt", true) }
             ?.firstOrNull { f ->
                 p.getString(titleKey(f.name), null)?.equals(title, ignoreCase = true) == true
             } ?: return null
-        return p.getString(sysKey(match.name), null) to p.getString(clockKey(match.name), null)
+        return Triple(
+            p.getString(sysKey(match.name), null),
+            p.getString(clockKey(match.name), null),
+            p.getString(dateKey(match.name), null)
+        )
     }
 
     fun deleteTheme(context: Context, file: File) {
@@ -259,6 +275,7 @@ object ThemeRepository {
         prefs(context).edit()
             .remove(sysKey(file.name))
             .remove(clockKey(file.name))
+            .remove(dateKey(file.name))
             .remove(titleKey(file.name))
             .apply()
     }
@@ -425,6 +442,16 @@ object HwtManager {
         return b > 180 && r < 90 && (b - r) > 110 && g < 190
     }
 
+    private fun isWhiteOrLightCode(hex: String): Boolean {
+        val rgb = hex.uppercase().takeLast(6)
+        val r = rgb.substring(0, 2).toInt(16)
+        val g = rgb.substring(2, 4).toInt(16)
+        val b = rgb.substring(4, 6).toInt(16)
+        val min = minOf(r, g, b)
+        val max = maxOf(r, g, b)
+        return min >= 175 && (max - min) <= 45
+    }
+
     private fun isZipFile(file: File): Boolean {
         if (!file.exists() || file.length() < 4) return false
         return try {
@@ -584,10 +611,12 @@ object HwtManager {
         return total
     }
 
+    // ================= RELOJ =================
+
     private fun replaceClockTextColors(text: String, newRgb: String, prevRgb: String?): Pair<String, Int> {
         var count = 0
         val tagRegex = Regex(
-            "(<color[^>]*name\\s*=\\s*\"[^\"]*(clock|time|hour|minute|date|keyguard|unlock)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
+            "(<color[^>]*name\\s*=\\s*\"[^\"]*(clock|time|hour|minute|keyguard|unlock)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
             RegexOption.IGNORE_CASE
         )
         var result = tagRegex.replace(text) { m ->
@@ -673,7 +702,12 @@ object HwtManager {
         return false
     }
 
-    private fun recolorClockSprite(file: File, targetColor: Int, prevColor: Int?): Boolean {
+    private fun recolorMonochromeSprite(
+        file: File,
+        targetColor: Int,
+        prevColor: Int?,
+        dateMode: Boolean
+    ): Boolean {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -713,10 +747,10 @@ object HwtManager {
                     val b = px and 0xFF
                     val max = maxOf(r, g, b)
                     val min = minOf(r, g, b)
-                    if (min >= 150 && (max - min) <= 40) lightGray++
+                    if (min >= 150 && (max - min) <= 45) lightGray++
                     if ((max - min) > 60) colorful++
                     if (prevColor != null &&
-                        abs(r - pr) <= 80 && abs(g - pg) <= 80 && abs(b - pb) <= 80
+                        abs(r - pr) <= 85 && abs(g - pg) <= 85 && abs(b - pb) <= 85
                     ) {
                         prevMatches++
                     }
@@ -730,8 +764,12 @@ object HwtManager {
             val colorfulRatio = colorful.toFloat() / opaque
             val prevRatio = if (opaque > 0) prevMatches.toFloat() / opaque else 0f
 
-            val isDefaultSprite = transparentRatio >= 0.18f && lightRatio >= 0.45f && colorfulRatio <= 0.12f
-            val isPrevSprite = prevColor != null && transparentRatio >= 0.12f && prevRatio >= 0.15f
+            val minTrans = if (dateMode) 0.08f else 0.18f
+            val minLight = if (dateMode) 0.30f else 0.45f
+            val maxColorful = if (dateMode) 0.18f else 0.12f
+
+            val isDefaultSprite = transparentRatio >= minTrans && lightRatio >= minLight && colorfulRatio <= maxColorful
+            val isPrevSprite = prevColor != null && transparentRatio >= 0.08f && prevRatio >= 0.12f
 
             if (!isDefaultSprite && !isPrevSprite) {
                 bmp.recycle()
@@ -762,7 +800,7 @@ object HwtManager {
                 val matchesPrev = prevColor != null &&
                     abs(r - pr) <= 95 && abs(g - pg) <= 95 && abs(b - pb) <= 95
 
-                if (sat <= 55 || matchesPrev) {
+                if (sat <= 60 || matchesPrev) {
                     if (lum < 25f) continue
                     val denom = if (matchesPrev && prevLum > 20f) prevLum else 255f
                     val factor = (lum / denom).coerceIn(0f, 1.2f)
@@ -818,7 +856,7 @@ object HwtManager {
                 }
                 ext in IMAGE_EXTS -> {
                     if (isClockDigitFilename(name)) {
-                        if (recolorClockSprite(f, newColor, prevColor)) {
+                        if (recolorMonochromeSprite(f, newColor, prevColor, dateMode = false)) {
                             imageChanges++
                             changedFiles.add(f.name)
                         }
@@ -926,6 +964,293 @@ object HwtManager {
                 if (c > 0) {
                     totalText += c
                     changed.add(f.name)
+                }
+            }
+        }
+
+        tempDir.deleteRecursively()
+        return ClockChangeResult(totalText, totalImages, changed.distinct())
+    }
+
+    // ================= FECHA =================
+
+    private fun isExcludedDateImage(name: String): Boolean {
+        val n = name.lowercase()
+        val bad = listOf(
+            "wall", "background", "back", "fore", "frame", "char",
+            "overlay", "cover", "preview", "banner", "pic", "photo", "image",
+            "girl", "body", "person", "miku", "mask", "shadow", "flash",
+            "camera", "torch", "light", "shortcut", "btn", "button", "icon",
+            "widget", "step", "health", "heart", "music", "weather", "screen", "shot"
+        )
+        if (n.contains("bg") || n.contains("wall") || n.contains("background")) return true
+        return bad.any { n.contains(it) }
+    }
+
+    private fun isDateImageFilename(name: String): Boolean {
+        val n = name.lowercase()
+        if (isExcludedDateImage(n)) return false
+        return n.contains("date") || n.contains("week") || n.contains("month") ||
+            n.contains("day") || n.contains("calendar") || n.contains("weekday") ||
+            n.contains("lunar") || n.contains("solar")
+    }
+
+    private fun replaceDateHexInLine(line: String, newRgb: String, prevRgb: String?): Pair<String, Int> {
+        var count = 0
+        val lower = line.lowercase()
+        if (lower.contains("background") || lower.contains("wallpaper") || lower.contains("bg_")) {
+            return line to 0
+        }
+        val regex = Regex("#([0-9A-Fa-f]{6,8})")
+        val replaced = regex.replace(line) { m ->
+            val raw = m.groupValues[1]
+            val rgbPart = raw.takeLast(6).uppercase()
+            val matchesPrev = prevRgb != null && rgbPart.equals(prevRgb, ignoreCase = true)
+            if (isWhiteOrLightCode(raw) || isBlueCode(raw) || matchesPrev) {
+                count++
+                if (raw.length == 8) {
+                    val alpha = raw.substring(0, 2)
+                    "#$alpha$newRgb"
+                } else "#$newRgb"
+            } else m.value
+        }
+        return replaced to count
+    }
+
+    private fun replaceDateTextColors(text: String, newRgb: String, prevRgb: String?): Pair<String, Int> {
+        var count = 0
+
+        // 1) Etiquetas/atributos de elementos con date/week/month/day/calendar y color/textColor/fillColor
+        val attrRegex = Regex(
+            "(<[^>]*(?:date|week|month|day|calendar|weekday|lunar|solar)[^>]*?(?:color|textColor|fillColor|foreground)\\s*=\\s*\"#)([0-9A-Fa-f]{6,8})(\")",
+            RegexOption.IGNORE_CASE
+        )
+        var result = attrRegex.replace(text) { m ->
+            val raw = m.groupValues[2]
+            val rgbPart = raw.takeLast(6).uppercase()
+            val matchesPrev = prevRgb != null && rgbPart.equals(prevRgb, ignoreCase = true)
+            if (isWhiteOrLightCode(raw) || isBlueCode(raw) || matchesPrev) {
+                count++
+                val prefix = m.groupValues[1]
+                val suffix = m.groupValues[3]
+                if (raw.length == 8) {
+                    val alpha = raw.substring(0, 2)
+                    "$prefix$alpha$newRgb$suffix"
+                } else "$prefix$newRgb$suffix"
+            } else m.value
+        }
+
+        // 2) Etiquetas <color name="...date...">#...</color>
+        val tagRegex = Regex(
+            "(<color[^>]*name\\s*=\\s*\"[^\"]*(date|week|month|day|calendar|weekday|lunar|solar)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
+            RegexOption.IGNORE_CASE
+        )
+        result = tagRegex.replace(result) { m ->
+            val raw = m.groupValues[3]
+            val rgbPart = raw.takeLast(6).uppercase()
+            val matchesPrev = prevRgb != null && rgbPart.equals(prevRgb, ignoreCase = true)
+            if (isWhiteOrLightCode(raw) || isBlueCode(raw) || matchesPrev) {
+                count++
+                val prefix = m.groupValues[1]
+                val suffix = m.groupValues[4]
+                if (raw.length == 8) {
+                    val alpha = raw.substring(0, 2)
+                    "$prefix$alpha$newRgb$suffix"
+                } else "$prefix$newRgb$suffix"
+            } else m.value
+        }
+
+        // 3) Líneas que contengan date/week/month/day/calendar (para Lua/JS/JSON/XML multilinea)
+        val lines = result.split("\n")
+        val outLines = lines.map { line ->
+            val lower = line.lowercase()
+            val hasDateWord = lower.contains("date") || lower.contains("week") ||
+                lower.contains("month") || lower.contains("day") ||
+                lower.contains("calendar") || lower.contains("weekday") ||
+                lower.contains("lunar") || lower.contains("solar")
+            if (hasDateWord) {
+                val (newLine, c) = replaceDateHexInLine(line, newRgb, prevRgb)
+                count += c
+                newLine
+            } else line
+        }
+        result = outLines.joinToString("\n")
+
+        return result to count
+    }
+
+    private fun processDateTextFile(file: File, newRgb: String, prevRgb: String?, forceDateFile: Boolean): Int {
+        return try {
+            val nameLower = file.name.lowercase()
+            val pathLower = file.path.lowercase()
+            val isDateFile = forceDateFile ||
+                nameLower.contains("date") ||
+                nameLower.contains("week") ||
+                nameLower.contains("month") ||
+                nameLower.contains("day") ||
+                nameLower.contains("calendar") ||
+                nameLower.contains("unlock") ||
+                pathLower.contains("/unlock/")
+            if (!isDateFile) return 0
+
+            val original = file.readText(Charsets.UTF_8)
+            val (updated, count) = replaceDateTextColors(original, newRgb, prevRgb)
+            if (count > 0) file.writeText(updated, Charsets.UTF_8)
+            count
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun processDateDir(
+        dir: File,
+        newRgb: String,
+        prevRgb: String?,
+        newColor: Int,
+        prevColor: Int?,
+        changedFiles: MutableList<String>
+    ): ClockChangeResult {
+        var textChanges = 0
+        var imageChanges = 0
+
+        dir.walkTopDown().forEach { f ->
+            if (!f.isFile) return@forEach
+            val ext = f.extension.lowercase()
+            val name = f.name.lowercase()
+
+            when {
+                ext in setOf("xml", "json", "txt", "lua", "js", "conf", "ini") -> {
+                    val c = processDateTextFile(f, newRgb, prevRgb, forceDateFile = dir.name.contains("date"))
+                    if (c > 0) {
+                        textChanges += c
+                        changedFiles.add(f.name)
+                    }
+                }
+                ext in IMAGE_EXTS -> {
+                    if (isDateImageFilename(name)) {
+                        if (recolorMonochromeSprite(f, newColor, prevColor, dateMode = true)) {
+                            imageChanges++
+                            changedFiles.add(f.name)
+                        }
+                    }
+                }
+            }
+        }
+        return ClockChangeResult(textChanges, imageChanges, changedFiles)
+    }
+
+    private fun processDateNestedZip(
+        zipFile: File,
+        tempRoot: File,
+        newRgb: String,
+        prevRgb: String?,
+        newColor: Int,
+        prevColor: Int?,
+        changedFiles: MutableList<String>
+    ): ClockChangeResult {
+        var textChanges = 0
+        var imageChanges = 0
+        val work = File(tempRoot, "date_" + zipFile.name.hashCode()).apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(work, entry.name)
+                    if (!outFile.canonicalPath.startsWith(work.canonicalPath)) {
+                        zis.closeEntry(); entry = zis.nextEntry; continue
+                    }
+                    if (entry.isDirectory) outFile.mkdirs()
+                    else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                    }
+                    zis.closeEntry(); entry = zis.nextEntry
+                }
+            }
+
+            val res = processDateDir(work, newRgb, prevRgb, newColor, prevColor, changedFiles)
+            textChanges += res.textChanges
+            imageChanges += res.imageChanges
+
+            if (res.textChanges > 0 || res.imageChanges > 0) {
+                ZipOutputStream(FileOutputStream(zipFile)).use { zos -> zipDir(work, work, zos) }
+            }
+        } catch (e: Exception) {
+            // ignorar
+        } finally {
+            work.deleteRecursively()
+        }
+        return ClockChangeResult(textChanges, imageChanges, changedFiles)
+    }
+
+    fun replaceDateColor(
+        themeDir: File,
+        tempDir: File,
+        newColorHex: String,
+        previousColorHex: String? = null
+    ): ClockChangeResult {
+        val parsed = parseHexColor(newColorHex) ?: return ClockChangeResult(0, 0, emptyList())
+        val newRgb = toHexRgb(parsed)
+        val prevParsed = previousColorHex?.let { parseHexColor(it) }
+        val prevRgb = prevParsed?.let { toHexRgb(it) }
+
+        if (tempDir.exists()) tempDir.deleteRecursively()
+        tempDir.mkdirs()
+
+        var totalText = 0
+        var totalImages = 0
+        val changed = mutableListOf<String>()
+
+        // 1) Carpeta unlock
+        val unlockDir = File(themeDir, "unlock")
+        if (unlockDir.exists()) {
+            if (unlockDir.isDirectory) {
+                val r = processDateDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
+                totalText += r.textChanges
+                totalImages += r.imageChanges
+            } else if (isZipFile(unlockDir)) {
+                val r = processDateNestedZip(unlockDir, tempDir, newRgb, prevRgb, parsed, prevParsed, changed)
+                totalText += r.textChanges
+                totalImages += r.imageChanges
+            }
+        }
+
+        // 2) Componentes del sistema que pueden contener la fecha del bloqueo
+        themeDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name in COMPONENT_NAMES) {
+                if (isZipFile(file)) {
+                    val r = processDateNestedZip(file, tempDir, newRgb, prevRgb, parsed, prevParsed, changed)
+                    totalText += r.textChanges
+                    totalImages += r.imageChanges
+                }
+            }
+        }
+
+        // 3) Archivos de texto sueltos del tema con referencias a fecha
+        themeDir.walkTopDown().forEach { f ->
+            if (f.isFile && f.extension.lowercase() in setOf("xml", "json", "txt", "lua", "js", "conf", "ini") &&
+                f.name != "description.xml" &&
+                !f.path.contains("/unlock/")
+            ) {
+                val c = processDateTextFile(f, newRgb, prevRgb, forceDateFile = false)
+                if (c > 0) {
+                    totalText += c
+                    changed.add(f.name)
+                }
+            }
+        }
+
+        // 4) Imágenes con nombre de fecha fuera de unlock
+        themeDir.walkTopDown().forEach { f ->
+            if (f.isFile && f.extension.lowercase() in IMAGE_EXTS && !f.path.contains("/unlock/")) {
+                if (isDateImageFilename(f.name)) {
+                    if (recolorMonochromeSprite(f, parsed, prevParsed, dateMode = true)) {
+                        totalImages++
+                        changed.add(f.name)
+                    }
                 }
             }
         }
@@ -1267,6 +1592,7 @@ fun SavedThemesDialog(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     val sysColor = info.sysColor?.let { parseComposeColor(it) } ?: Color.LightGray
                                     val clockColor = info.clockColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                                    val dateColor = info.dateColor?.let { parseComposeColor(it) } ?: Color.LightGray
                                     Box(
                                         modifier = Modifier
                                             .size(14.dp)
@@ -1274,9 +1600,9 @@ fun SavedThemesDialog(
                                             .background(sysColor)
                                             .border(1.dp, Color.Gray, CircleShape)
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Sist: ${info.sysColor ?: "orig"}", fontSize = 10.sp)
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Sist", fontSize = 10.sp)
+                                    Spacer(Modifier.width(6.dp))
                                     Box(
                                         modifier = Modifier
                                             .size(14.dp)
@@ -1284,8 +1610,18 @@ fun SavedThemesDialog(
                                             .background(clockColor)
                                             .border(1.dp, Color.Gray, CircleShape)
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Reloj: ${info.clockColor ?: "orig"}", fontSize = 10.sp)
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Reloj", fontSize = 10.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(dateColor)
+                                            .border(1.dp, Color.Gray, CircleShape)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Fecha", fontSize = 10.sp)
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1390,6 +1726,7 @@ fun EditorScreen(activity: ComponentActivity) {
     var currentTitle by remember { mutableStateOf("mytheme") }
     var currentSysColor by remember { mutableStateOf<String?>(null) }
     var currentClockColor by remember { mutableStateOf<String?>(null) }
+    var currentDateColor by remember { mutableStateOf<String?>(null) }
 
     var savedThemes by remember { mutableStateOf<List<SavedThemeInfo>>(emptyList()) }
     var showSavedDialog by remember { mutableStateOf(false) }
@@ -1402,6 +1739,7 @@ fun EditorScreen(activity: ComponentActivity) {
     var xmlContent by remember { mutableStateOf("") }
     var showSystemColorDialog by remember { mutableStateOf(false) }
     var showClockColorDialog by remember { mutableStateOf(false) }
+    var showDateColorDialog by remember { mutableStateOf(false) }
 
     fun reloadSavedThemes() {
         savedThemes = ThemeRepository.listThemes(activity)
@@ -1427,7 +1765,8 @@ fun EditorScreen(activity: ComponentActivity) {
         originalName: String,
         fallbackTitle: String,
         sysColor: String?,
-        clockColor: String?
+        clockColor: String?,
+        dateColor: String?
     ) {
         extractedDir = dest
         descFile = HwtManager.findDescriptionXml(dest)
@@ -1440,6 +1779,7 @@ fun EditorScreen(activity: ComponentActivity) {
         currentTitle = HwtManager.readThemeTitle(dest) ?: fallbackTitle
         currentSysColor = sysColor
         currentClockColor = clockColor
+        currentDateColor = dateColor
         refreshKey++
         val source = when {
             folderDocName != null -> "Huawei/Themes: $folderDocName"
@@ -1487,7 +1827,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     originalName = item.name,
                     fallbackTitle = detectedTitle,
                     sysColor = savedMeta?.first,
-                    clockColor = savedMeta?.second
+                    clockColor = savedMeta?.second,
+                    dateColor = savedMeta?.third
                 )
                 showFolderDialog = false
             } catch (e: Exception) {
@@ -1515,7 +1856,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     originalName = info.file.name,
                     fallbackTitle = info.title,
                     sysColor = info.sysColor,
-                    clockColor = info.clockColor
+                    clockColor = info.clockColor,
+                    dateColor = info.dateColor
                 )
                 showSavedDialog = false
             } catch (e: Exception) {
@@ -1561,7 +1903,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     originalName = displayName,
                     fallbackTitle = detectedTitle,
                     sysColor = savedMeta?.first,
-                    clockColor = savedMeta?.second
+                    clockColor = savedMeta?.second,
+                    dateColor = savedMeta?.third
                 )
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
@@ -1624,6 +1967,7 @@ fun EditorScreen(activity: ComponentActivity) {
                         titleForSave,
                         currentSysColor,
                         currentClockColor,
+                        currentDateColor,
                         preferredFileName = originalFileName
                     )
                     activeThemeFile = internal
@@ -1655,6 +1999,7 @@ fun EditorScreen(activity: ComponentActivity) {
                         titleNow,
                         currentSysColor,
                         currentClockColor,
+                        currentDateColor,
                         preferredFileName = originalFileName
                     )
                     activeThemeFile = saved
@@ -1683,7 +2028,6 @@ fun EditorScreen(activity: ComponentActivity) {
                 var overwrittenTarget: String? = null
                 var backupName: String? = null
 
-                // 1) Intentar con el documento original directo (carpeta o archivo abierto)
                 val directUri = activeFolderDocUri ?: activeSourceDocUri
                 val directName = activeFolderName ?: originalFileName
 
@@ -1696,7 +2040,6 @@ fun EditorScreen(activity: ComponentActivity) {
                     if (ok) overwrittenTarget = directName
                 }
 
-                // 2) Si no se pudo, buscar por nombre original en la carpeta Huawei/Themes vinculada
                 if (overwrittenTarget == null && treeUri != null) {
                     val match = withContext(Dispatchers.IO) {
                         ThemesFolderManager.listHwt(activity, treeUri!!)
@@ -1716,7 +2059,6 @@ fun EditorScreen(activity: ComponentActivity) {
                     }
                 }
 
-                // 3) Si no hay carpeta externa pero hay archivo interno, sobrescribirlo
                 if (overwrittenTarget == null) {
                     val internalTarget = activeThemeFile
                         ?: File(ThemeRepository.themesDir(activity), originalFileName)
@@ -1725,7 +2067,11 @@ fun EditorScreen(activity: ComponentActivity) {
                         withContext(Dispatchers.IO) {
                             outHwt.copyTo(internalTarget, overwrite = true)
                             ThemeRepository.updateMeta(
-                                activity, internalTarget, currentSysColor, currentClockColor
+                                activity,
+                                internalTarget,
+                                currentSysColor,
+                                currentClockColor,
+                                currentDateColor
                             )
                         }
                         activeThemeFile = internalTarget
@@ -1733,7 +2079,6 @@ fun EditorScreen(activity: ComponentActivity) {
                     }
                 }
 
-                // 4) Actualizar biblioteca interna sin duplicar
                 val internalFile = withContext(Dispatchers.IO) {
                     val f = ThemeRepository.saveTheme(
                         activity,
@@ -1741,6 +2086,7 @@ fun EditorScreen(activity: ComponentActivity) {
                         titleNow,
                         currentSysColor,
                         currentClockColor,
+                        currentDateColor,
                         preferredFileName = originalFileName
                     )
                     activeThemeFile = f
@@ -1899,6 +2245,41 @@ fun EditorScreen(activity: ComponentActivity) {
         )
     }
 
+    if (showDateColorDialog) {
+        HsvColorPickerDialog(
+            title = "Color de la fecha en bloqueo",
+            description = "Cambia el texto/imagen de la fecha (día, semana, mes) en la pantalla de bloqueo. No toca el fondo.",
+            confirmLabel = "Aplicar",
+            initialHex = currentDateColor,
+            onDismiss = { showDateColorDialog = false },
+            onConfirm = { hex ->
+                val dir = extractedDir
+                if (dir == null) return@HsvColorPickerDialog
+                showDateColorDialog = false
+                busy = true
+                status = "Cambiando color de la fecha..."
+                val prev = currentDateColor
+                scope.launch {
+                    try {
+                        val res = withContext(Dispatchers.IO) {
+                            HwtManager.replaceDateColor(dir, File(activity.cacheDir, "tmp_date"), hex, prev)
+                        }
+                        currentDateColor = hex
+                        refreshKey++
+                        status = if (res.textChanges > 0 || res.imageChanges > 0) {
+                            val files = res.changedFiles.take(4).joinToString(", ")
+                            "Fecha actualizada: ${res.imageChanges} img, ${res.textChanges} XML ($files) ✅"
+                        } else {
+                            "No se encontraron colores/imágenes de fecha para cambiar"
+                        }
+                    } catch (e: Exception) {
+                        status = "Error al cambiar fecha: ${e.message}"
+                    } finally { busy = false }
+                }
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
         Text(status, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
 
@@ -1921,6 +2302,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 }
                 val sysC = currentSysColor?.let { parseComposeColor(it) } ?: Color.LightGray
                 val clkC = currentClockColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                val dtC = currentDateColor?.let { parseComposeColor(it) } ?: Color.LightGray
                 Box(
                     modifier = Modifier
                         .size(14.dp)
@@ -1928,9 +2310,9 @@ fun EditorScreen(activity: ComponentActivity) {
                         .background(sysC)
                         .border(1.dp, Color.Gray, CircleShape)
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 Text("Sist", fontSize = 10.sp)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .size(14.dp)
@@ -1938,8 +2320,18 @@ fun EditorScreen(activity: ComponentActivity) {
                         .background(clkC)
                         .border(1.dp, Color.Gray, CircleShape)
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 Text("Reloj", fontSize = 10.sp)
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(dtC)
+                        .border(1.dp, Color.Gray, CircleShape)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text("Fecha", fontSize = 10.sp)
             }
         }
 
@@ -2010,6 +2402,13 @@ fun EditorScreen(activity: ComponentActivity) {
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
             ) { Text("Color reloj", fontSize = 11.sp) }
+
+            OutlinedButton(
+                onClick = { showDateColorDialog = true },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Color fecha", fontSize = 11.sp) }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
