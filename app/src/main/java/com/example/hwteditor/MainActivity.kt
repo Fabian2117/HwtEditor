@@ -1,11 +1,13 @@
 package com.example.hwteditor
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -31,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,10 +55,187 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+
+data class SavedThemeInfo(
+    val file: File,
+    val title: String,
+    val sysColor: String?,
+    val clockColor: String?,
+    val modified: Long
+)
+
+data class FolderThemeItem(
+    val name: String,
+    val uri: Uri,
+    val size: Long
+)
+
+object ThemesFolderManager {
+    private const val PREFS = "hwt_editor_prefs"
+    private const val KEY_TREE = "themes_tree_uri"
+
+    fun saveTreeUri(context: Context, uri: Uri) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TREE, uri.toString()).apply()
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {}
+    }
+
+    fun getTreeUri(context: Context): Uri? {
+        val s = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TREE, null) ?: return null
+        return Uri.parse(s)
+    }
+
+    fun listHwt(context: Context, treeUri: Uri): List<FolderThemeItem> {
+        val result = mutableListOf<FolderThemeItem>()
+        try {
+            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val docId = c.getString(0)
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2)
+                    val size = if (c.isNull(3)) 0L else c.getLong(3)
+                    if (mime != DocumentsContract.Document.MIME_TYPE_DIR &&
+                        name.lowercase().endsWith(".hwt")
+                    ) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        result.add(FolderThemeItem(name, docUri, size))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return result.sortedBy { it.name.lowercase() }
+    }
+
+    fun copyToCache(context: Context, docUri: Uri, outFile: File): Boolean {
+        return try {
+            context.contentResolver.openInputStream(docUri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            outFile.exists() && outFile.length() > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun overwriteDocument(context: Context, docUri: Uri, sourceFile: File): Boolean {
+        return try {
+            context.contentResolver.openOutputStream(docUri, "wt")?.use { out ->
+                sourceFile.inputStream().use { it.copyTo(out) }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun backupOriginal(context: Context, docUri: Uri, name: String): File? {
+        return try {
+            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "backups").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val backup = File(dir, "${name.removeSuffix(".hwt")}_$stamp.hwt")
+            copyToCache(context, docUri, backup)
+            backup
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+object ThemeRepository {
+    private const val PREFS = "hwt_editor_prefs"
+
+    fun themesDir(context: Context): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "saved_themes").apply { mkdirs() }
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun sysKey(fileName: String) = "sys_$fileName"
+    private fun clockKey(fileName: String) = "clock_$fileName"
+    private fun titleKey(fileName: String) = "title_$fileName"
+
+    fun saveTheme(
+        context: Context,
+        hwtFile: File,
+        title: String,
+        sysColor: String?,
+        clockColor: String?
+    ): File {
+        val safe = title.replace(Regex("[^a-zA-Z0-9_\\- ]"), "_").trim().ifEmpty { "tema" }
+        val dest = File(themesDir(context), "$safe.hwt")
+        hwtFile.copyTo(dest, overwrite = true)
+        val p = prefs(context)
+        p.edit()
+            .putString(titleKey(dest.name), title)
+            .putString(sysKey(dest.name), sysColor)
+            .putString(clockKey(dest.name), clockColor)
+            .apply()
+        return dest
+    }
+
+    fun updateMeta(context: Context, hwtFile: File, sysColor: String?, clockColor: String?) {
+        val p = prefs(context)
+        p.edit()
+            .putString(sysKey(hwtFile.name), sysColor)
+            .putString(clockKey(hwtFile.name), clockColor)
+            .apply()
+    }
+
+    fun listThemes(context: Context): List<SavedThemeInfo> {
+        val p = prefs(context)
+        val dir = themesDir(context)
+        return dir.listFiles { f -> f.isFile && f.extension.equals("hwt", true) }
+            ?.map { f ->
+                SavedThemeInfo(
+                    file = f,
+                    title = p.getString(titleKey(f.name), null) ?: f.nameWithoutExtension,
+                    sysColor = p.getString(sysKey(f.name), null),
+                    clockColor = p.getString(clockKey(f.name), null),
+                    modified = f.lastModified()
+                )
+            }
+            ?.sortedByDescending { it.modified }
+            ?: emptyList()
+    }
+
+    fun findMetaByTitle(context: Context, title: String): Pair<String?, String?>? {
+        val p = prefs(context)
+        val dir = themesDir(context)
+        val match = dir.listFiles { f -> f.isFile && f.extension.equals("hwt", true) }
+            ?.firstOrNull { f ->
+                p.getString(titleKey(f.name), null)?.equals(title, ignoreCase = true) == true
+            } ?: return null
+        return p.getString(sysKey(match.name), null) to p.getString(clockKey(match.name), null)
+    }
+
+    fun deleteTheme(context: Context, file: File) {
+        file.delete()
+        prefs(context).edit()
+            .remove(sysKey(file.name))
+            .remove(clockKey(file.name))
+            .remove(titleKey(file.name))
+            .apply()
+    }
+}
 
 object HwtManager {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp")
@@ -142,6 +320,17 @@ object HwtManager {
                 it.isFile && it.name.equals("description.xml", ignoreCase = true)
             }
 
+    fun readThemeTitle(dir: File): String? {
+        val f = findDescriptionXml(dir) ?: return null
+        return try {
+            val text = f.readText(Charsets.UTF_8)
+            Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.trim()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun replaceImage(originalFile: File, newImageUri: Uri, context: Context) {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(originalFile.absolutePath, opts)
@@ -225,12 +414,14 @@ object HwtManager {
         }
     }
 
-    private fun replaceTextColors(text: String, newRgb: String): Pair<String, Int> {
+    private fun replaceTextColors(text: String, newRgb: String, prevRgb: String?): Pair<String, Int> {
         var count = 0
         val regex = Regex("#([0-9A-Fa-f]{6,8})")
         val replaced = regex.replace(text) { m ->
             val raw = m.groupValues[1]
-            if (isBlueCode(raw)) {
+            val rgbPart = raw.takeLast(6).uppercase()
+            val matchesPrev = prevRgb != null && rgbPart.equals(prevRgb, ignoreCase = true)
+            if (isBlueCode(raw) || matchesPrev) {
                 count++
                 if (raw.length == 8) {
                     val alpha = raw.substring(0, 2)
@@ -243,10 +434,10 @@ object HwtManager {
         return replaced to count
     }
 
-    private fun replaceInTextFile(file: File, newRgb: String): Int {
+    private fun replaceInTextFile(file: File, newRgb: String, prevRgb: String?): Int {
         return try {
             val original = file.readText(Charsets.UTF_8)
-            val (updated, count) = replaceTextColors(original, newRgb)
+            val (updated, count) = replaceTextColors(original, newRgb, prevRgb)
             if (count > 0) file.writeText(updated, Charsets.UTF_8)
             count
         } catch (e: Exception) {
@@ -254,13 +445,17 @@ object HwtManager {
         }
     }
 
-    private fun replaceInBinaryFile(file: File, newColor: Int): Int {
+    private fun replaceInBinaryFile(file: File, newColor: Int, prevColor: Int?): Int {
         return try {
             val bytes = file.readBytes()
             var count = 0
             val newBytes = argbToLeBytes(newColor)
-            for (blueHex in KNOWN_BLUES) {
-                val target = argbToLeBytes(blueHex.toLong(16).toInt())
+            val targets = mutableListOf<Int>()
+            for (blueHex in KNOWN_BLUES) targets.add(blueHex.toLong(16).toInt())
+            if (prevColor != null) targets.add(prevColor)
+
+            for (targetInt in targets.distinct()) {
+                val target = argbToLeBytes(targetInt)
                 var i = 0
                 while (i <= bytes.size - 4) {
                     if (bytes[i] == target[0] && bytes[i + 1] == target[1] &&
@@ -279,20 +474,27 @@ object HwtManager {
         }
     }
 
-    private fun processDirColors(dir: File, newRgb: String, newColor: Int): Int {
+    private fun processDirColors(dir: File, newRgb: String, prevRgb: String?, newColor: Int, prevColor: Int?): Int {
         var total = 0
         dir.walkTopDown().forEach { f ->
             if (f.isFile) {
                 val ext = f.extension.lowercase()
                 val name = f.name.lowercase()
-                if (ext in setOf("xml", "json", "txt")) total += replaceInTextFile(f, newRgb)
-                else if (name == "resources.arsc" || name.endsWith(".arsc")) total += replaceInBinaryFile(f, newColor)
+                if (ext in setOf("xml", "json", "txt")) total += replaceInTextFile(f, newRgb, prevRgb)
+                else if (name == "resources.arsc" || name.endsWith(".arsc")) total += replaceInBinaryFile(f, newColor, prevColor)
             }
         }
         return total
     }
 
-    private fun processNestedZip(zipFile: File, tempRoot: File, newRgb: String, newColor: Int): Int {
+    private fun processNestedZip(
+        zipFile: File,
+        tempRoot: File,
+        newRgb: String,
+        prevRgb: String?,
+        newColor: Int,
+        prevColor: Int?
+    ): Int {
         var total = 0
         val work = File(tempRoot, "nested_" + zipFile.name.hashCode()).apply {
             if (exists()) deleteRecursively()
@@ -314,19 +516,27 @@ object HwtManager {
                     zis.closeEntry(); entry = zis.nextEntry
                 }
             }
-            total += processDirColors(work, newRgb, newColor)
+            total += processDirColors(work, newRgb, prevRgb, newColor, prevColor)
             if (total > 0) ZipOutputStream(FileOutputStream(zipFile)).use { zos -> zipDir(work, work, zos) }
         } catch (e: Exception) {
-            total += replaceInBinaryFile(zipFile, newColor)
+            total += replaceInBinaryFile(zipFile, newColor, prevColor)
         } finally {
             work.deleteRecursively()
         }
         return total
     }
 
-    fun replaceAccentColor(themeDir: File, tempDir: File, newColorHex: String): Int {
+    fun replaceAccentColor(
+        themeDir: File,
+        tempDir: File,
+        newColorHex: String,
+        previousColorHex: String? = null
+    ): Int {
         val parsed = parseHexColor(newColorHex) ?: return 0
         val newRgb = toHexRgb(parsed)
+        val prevParsed = previousColorHex?.let { parseHexColor(it) }
+        val prevRgb = prevParsed?.let { toHexRgb(it) }
+
         if (tempDir.exists()) tempDir.deleteRecursively()
         tempDir.mkdirs()
 
@@ -336,10 +546,10 @@ object HwtManager {
                 val name = file.name
                 val ext = file.extension.lowercase()
                 if (name in COMPONENT_NAMES || (file.length() < 15_000_000 && isZipFile(file) && ext !in IMAGE_EXTS)) {
-                    if (isZipFile(file)) total += processNestedZip(file, tempDir, newRgb, parsed)
-                    else if (name in COMPONENT_NAMES) total += replaceInBinaryFile(file, parsed)
+                    if (isZipFile(file)) total += processNestedZip(file, tempDir, newRgb, prevRgb, parsed, prevParsed)
+                    else if (name in COMPONENT_NAMES) total += replaceInBinaryFile(file, parsed, prevParsed)
                 } else if (ext in setOf("xml", "json", "txt") && name != "description.xml") {
-                    total += replaceInTextFile(file, newRgb)
+                    total += replaceInTextFile(file, newRgb, prevRgb)
                 }
             }
         }
@@ -347,28 +557,46 @@ object HwtManager {
         return total
     }
 
-    // ================= RELOJ: SOLO DÍGITOS / TEXTOS DEL RELOJ =================
-
-    private fun replaceClockTextColors(text: String, newRgb: String): Pair<String, Int> {
+    private fun replaceClockTextColors(text: String, newRgb: String, prevRgb: String?): Pair<String, Int> {
         var count = 0
         val tagRegex = Regex(
             "(<color[^>]*name\\s*=\\s*\"[^\"]*(clock|time|hour|minute|date|keyguard|unlock)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
             RegexOption.IGNORE_CASE
         )
-        val result = tagRegex.replace(text) { m ->
+        var result = tagRegex.replace(text) { m ->
             val raw = m.groupValues[3]
-            count++
-            val prefix = m.groupValues[1]
-            val suffix = m.groupValues[4]
-            if (raw.length == 8) {
-                val alpha = raw.substring(0, 2)
-                "$prefix$alpha$newRgb$suffix"
-            } else "$prefix$newRgb$suffix"
+            val rgbPart = raw.takeLast(6).uppercase()
+            val matchesPrev = prevRgb != null && rgbPart.equals(prevRgb, ignoreCase = true)
+            val isWhite = rgbPart == "FFFFFF"
+            if (isWhite || matchesPrev || isBlueCode(raw)) {
+                count++
+                val prefix = m.groupValues[1]
+                val suffix = m.groupValues[4]
+                if (raw.length == 8) {
+                    val alpha = raw.substring(0, 2)
+                    "$prefix$alpha$newRgb$suffix"
+                } else "$prefix$newRgb$suffix"
+            } else m.value
+        }
+
+        if (prevRgb != null) {
+            val hexRegex = Regex("#([0-9A-Fa-f]{6,8})")
+            result = hexRegex.replace(result) { m ->
+                val raw = m.groupValues[1]
+                val rgbPart = raw.takeLast(6).uppercase()
+                if (rgbPart.equals(prevRgb, ignoreCase = true)) {
+                    count++
+                    if (raw.length == 8) {
+                        val alpha = raw.substring(0, 2)
+                        "#$alpha$newRgb"
+                    } else "#$newRgb"
+                } else m.value
+            }
         }
         return result to count
     }
 
-    private fun processClockTextFile(file: File, newRgb: String): Int {
+    private fun processClockTextFile(file: File, newRgb: String, prevRgb: String?): Int {
         return try {
             val nameLower = file.name.lowercase()
             val pathLower = file.path.lowercase()
@@ -380,7 +608,7 @@ object HwtManager {
             if (!isClockFile) return 0
 
             val original = file.readText(Charsets.UTF_8)
-            val (updated, count) = replaceClockTextColors(original, newRgb)
+            val (updated, count) = replaceClockTextColors(original, newRgb, prevRgb)
             if (count > 0) file.writeText(updated, Charsets.UTF_8)
             count
         } catch (e: Exception) {
@@ -418,7 +646,7 @@ object HwtManager {
         return false
     }
 
-    private fun recolorClockSprite(file: File, targetColor: Int): Boolean {
+    private fun recolorClockSprite(file: File, targetColor: Int, prevColor: Int?): Boolean {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -441,6 +669,11 @@ object HwtManager {
             var opaque = 0
             var lightGray = 0
             var colorful = 0
+            var prevMatches = 0
+
+            val pr = if (prevColor != null) (prevColor ushr 16) and 0xFF else 0
+            val pg = if (prevColor != null) (prevColor ushr 8) and 0xFF else 0
+            val pb = if (prevColor != null) prevColor and 0xFF else 0
 
             for (px in pixels) {
                 val a = (px ushr 24) and 0xFF
@@ -455,6 +688,11 @@ object HwtManager {
                     val min = minOf(r, g, b)
                     if (min >= 150 && (max - min) <= 40) lightGray++
                     if ((max - min) > 60) colorful++
+                    if (prevColor != null &&
+                        abs(r - pr) <= 80 && abs(g - pg) <= 80 && abs(b - pb) <= 80
+                    ) {
+                        prevMatches++
+                    }
                 }
             }
 
@@ -463,8 +701,12 @@ object HwtManager {
             val transparentRatio = transparent.toFloat() / (w * h)
             val lightRatio = lightGray.toFloat() / opaque
             val colorfulRatio = colorful.toFloat() / opaque
+            val prevRatio = if (opaque > 0) prevMatches.toFloat() / opaque else 0f
 
-            if (transparentRatio < 0.18f || lightRatio < 0.45f || colorfulRatio > 0.12f) {
+            val isDefaultSprite = transparentRatio >= 0.18f && lightRatio >= 0.45f && colorfulRatio <= 0.12f
+            val isPrevSprite = prevColor != null && transparentRatio >= 0.12f && prevRatio >= 0.15f
+
+            if (!isDefaultSprite && !isPrevSprite) {
                 bmp.recycle()
                 return false
             }
@@ -472,6 +714,9 @@ object HwtManager {
             val tr = (targetColor ushr 16) and 0xFF
             val tg = (targetColor ushr 8) and 0xFF
             val tb = targetColor and 0xFF
+            val prevLum = if (prevColor != null) {
+                0.299f * pr + 0.587f * pg + 0.114f * pb
+            } else 255f
 
             var changed = 0
             for (i in pixels.indices) {
@@ -487,18 +732,16 @@ object HwtManager {
                 val min = minOf(r, g, b)
                 val sat = max - min
 
-                if (sat <= 55) {
-                    val nr: Int
-                    val ng: Int
-                    val nb: Int
-                    if (lum < 35f) {
-                        nr = r; ng = g; nb = b
-                    } else {
-                        val factor = (lum / 255f).coerceIn(0f, 1f)
-                        nr = (tr * factor).toInt().coerceIn(0, 255)
-                        ng = (tg * factor).toInt().coerceIn(0, 255)
-                        nb = (tb * factor).toInt().coerceIn(0, 255)
-                    }
+                val matchesPrev = prevColor != null &&
+                    abs(r - pr) <= 95 && abs(g - pg) <= 95 && abs(b - pb) <= 95
+
+                if (sat <= 55 || matchesPrev) {
+                    if (lum < 25f) continue
+                    val denom = if (matchesPrev && prevLum > 20f) prevLum else 255f
+                    val factor = (lum / denom).coerceIn(0f, 1.2f)
+                    val nr = (tr * factor).toInt().coerceIn(0, 255)
+                    val ng = (tg * factor).toInt().coerceIn(0, 255)
+                    val nb = (tb * factor).toInt().coerceIn(0, 255)
                     pixels[i] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
                     if (nr != r || ng != g || nb != b) changed++
                 }
@@ -525,7 +768,9 @@ object HwtManager {
     private fun processClockDir(
         dir: File,
         newRgb: String,
+        prevRgb: String?,
         newColor: Int,
+        prevColor: Int?,
         changedFiles: MutableList<String>
     ): ClockChangeResult {
         var textChanges = 0
@@ -538,7 +783,7 @@ object HwtManager {
 
             when {
                 ext in setOf("xml", "json", "txt") -> {
-                    val c = processClockTextFile(f, newRgb)
+                    val c = processClockTextFile(f, newRgb, prevRgb)
                     if (c > 0) {
                         textChanges += c
                         changedFiles.add(f.name)
@@ -546,7 +791,7 @@ object HwtManager {
                 }
                 ext in IMAGE_EXTS -> {
                     if (isClockDigitFilename(name)) {
-                        if (recolorClockSprite(f, newColor)) {
+                        if (recolorClockSprite(f, newColor, prevColor)) {
                             imageChanges++
                             changedFiles.add(f.name)
                         }
@@ -561,7 +806,9 @@ object HwtManager {
         zipFile: File,
         tempRoot: File,
         newRgb: String,
+        prevRgb: String?,
         newColor: Int,
+        prevColor: Int?,
         changedFiles: MutableList<String>
     ): ClockChangeResult {
         var textChanges = 0
@@ -587,7 +834,7 @@ object HwtManager {
                 }
             }
 
-            val res = processClockDir(work, newRgb, newColor, changedFiles)
+            val res = processClockDir(work, newRgb, prevRgb, newColor, prevColor, changedFiles)
             textChanges += res.textChanges
             imageChanges += res.imageChanges
 
@@ -602,9 +849,17 @@ object HwtManager {
         return ClockChangeResult(textChanges, imageChanges, changedFiles)
     }
 
-    fun replaceClockColor(themeDir: File, tempDir: File, newColorHex: String): ClockChangeResult {
+    fun replaceClockColor(
+        themeDir: File,
+        tempDir: File,
+        newColorHex: String,
+        previousColorHex: String? = null
+    ): ClockChangeResult {
         val parsed = parseHexColor(newColorHex) ?: return ClockChangeResult(0, 0, emptyList())
         val newRgb = toHexRgb(parsed)
+        val prevParsed = previousColorHex?.let { parseHexColor(it) }
+        val prevRgb = prevParsed?.let { toHexRgb(it) }
+
         if (tempDir.exists()) tempDir.deleteRecursively()
         tempDir.mkdirs()
 
@@ -615,11 +870,11 @@ object HwtManager {
         val unlockDir = File(themeDir, "unlock")
         if (unlockDir.exists()) {
             if (unlockDir.isDirectory) {
-                val r = processClockDir(unlockDir, newRgb, parsed, changed)
+                val r = processClockDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
                 totalText += r.textChanges
                 totalImages += r.imageChanges
             } else if (isZipFile(unlockDir)) {
-                val r = processClockNestedZip(unlockDir, tempDir, newRgb, parsed, changed)
+                val r = processClockNestedZip(unlockDir, tempDir, newRgb, prevRgb, parsed, prevParsed, changed)
                 totalText += r.textChanges
                 totalImages += r.imageChanges
             }
@@ -628,7 +883,7 @@ object HwtManager {
         themeDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name in COMPONENT_NAMES) {
                 if (isZipFile(file)) {
-                    val r = processClockNestedZip(file, tempDir, newRgb, parsed, changed)
+                    val r = processClockNestedZip(file, tempDir, newRgb, prevRgb, parsed, prevParsed, changed)
                     totalText += r.textChanges
                     totalImages += r.imageChanges
                 }
@@ -640,7 +895,7 @@ object HwtManager {
                 f.name != "description.xml" &&
                 !f.path.contains("/unlock/")
             ) {
-                val c = processClockTextFile(f, newRgb)
+                val c = processClockTextFile(f, newRgb, prevRgb)
                 if (c > 0) {
                     totalText += c
                     changed.add(f.name)
@@ -674,11 +929,6 @@ private fun hsvToComposeColor(h: Float, s: Float, v: Float): Color {
 private fun argbToHexString(argb: Int): String =
     String.format(Locale.US, "#%08X", argb)
 
-private fun isDarkColor(color: Color): Boolean {
-    val luminance = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
-    return luminance < 0.55
-}
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -691,13 +941,21 @@ fun HsvColorPickerDialog(
     title: String,
     description: String,
     confirmLabel: String,
+    initialHex: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var hue by remember { mutableFloatStateOf(330f) }
-    var sat by remember { mutableFloatStateOf(0.85f) }
-    var value by remember { mutableFloatStateOf(0.90f) }
-    var hexText by remember { mutableStateOf("#FFE91E63") }
+    val startArgb = initialHex?.let { HwtManager.parseHexColor(it) } ?: 0xFFE91E63.toInt()
+    val startHsv = remember {
+        FloatArray(3).also { AndroidColor.colorToHSV(startArgb, it) }
+    }
+
+    var hue by remember { mutableFloatStateOf(startHsv[0]) }
+    var sat by remember { mutableFloatStateOf(startHsv[1]) }
+    var value by remember { mutableFloatStateOf(startHsv[2]) }
+    var hexText by remember {
+        mutableStateOf(argbToHexString(0xFF000000.toInt() or (startArgb and 0xFFFFFF)))
+    }
 
     val currentColor = hsvToComposeColor(hue, sat, value)
     val currentArgb = currentColor.toArgb()
@@ -744,7 +1002,6 @@ fun HsvColorPickerDialog(
                 Text(description, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
 
-                // Recuadro 2D: Saturación (X) / Brillo (Y)
                 var svSize by remember { mutableStateOf(IntSize.Zero) }
                 val pureHue = hsvToComposeColor(hue, 1f, 1f)
 
@@ -779,21 +1036,18 @@ fun HsvColorPickerDialog(
                         }
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        // Gradiente horizontal: blanco -> tono puro
                         drawRect(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(Color.White, pureHue)
                             ),
                             size = size
                         )
-                        // Gradiente vertical: transparente -> negro
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, Color.Black)
                             ),
                             size = size
                         )
-                        // Indicador de selección
                         val cx = sat * size.width
                         val cy = (1f - value) * size.height
                         drawCircle(
@@ -813,7 +1067,6 @@ fun HsvColorPickerDialog(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Barra de Tono (Hue)
                 var hueWidth by remember { mutableFloatStateOf(1f) }
                 Box(
                     modifier = Modifier
@@ -866,7 +1119,6 @@ fun HsvColorPickerDialog(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Vista previa + valores Hue/Sat/Val + RGB
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -928,9 +1180,7 @@ fun HsvColorPickerDialog(
                     onValueChange = { input ->
                         hexText = input
                         val parsed = HwtManager.parseHexColor(input)
-                        if (parsed != null) {
-                            applyFromArgb(parsed)
-                        }
+                        if (parsed != null) applyFromArgb(parsed)
                     },
                     label = { Text("Código hex (#FFRRGGBB)") },
                     singleLine = true,
@@ -958,20 +1208,284 @@ fun HsvColorPickerDialog(
 }
 
 @Composable
+fun SavedThemesDialog(
+    themes: List<SavedThemeInfo>,
+    onOpen: (SavedThemeInfo) -> Unit,
+    onDelete: (SavedThemeInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temas guardados en app (${themes.size})") },
+        text = {
+            if (themes.isEmpty()) {
+                Text("Aún no has guardado temas en la biblioteca de la app.")
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    themes.forEach { info ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(info.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    "${info.file.name} • ${info.file.length() / 1024} KB",
+                                    fontSize = 10.sp
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val sysColor = info.sysColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                                    val clockColor = info.clockColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(sysColor)
+                                            .border(1.dp, Color.Gray, CircleShape)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sist: ${info.sysColor ?: "orig"}", fontSize = 10.sp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(clockColor)
+                                            .border(1.dp, Color.Gray, CircleShape)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reloj: ${info.clockColor ?: "orig"}", fontSize = 10.sp)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onOpen(info) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("Abrir", fontSize = 12.sp) }
+                                    OutlinedButton(
+                                        onClick = { onDelete(info) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("Borrar", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
+}
+
+@Composable
+fun FolderThemesDialog(
+    folderName: String,
+    themes: List<FolderThemeItem>,
+    onOpen: (FolderThemeItem) -> Unit,
+    onChangeFolder: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temas en $folderName (${themes.size})") },
+        text = {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { onRefresh() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("Recargar", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = { onChangeFolder() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("Cambiar carpeta", fontSize = 11.sp) }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (themes.isEmpty()) {
+                    Text("No se encontraron archivos .hwt en esta carpeta.")
+                } else {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        themes.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                tonalElevation = 2.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .clickable { onOpen(item) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text("${item.size / 1024} KB", fontSize = 10.sp)
+                                    }
+                                    Text("Abrir", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
+}
+
+@Composable
 fun EditorScreen(activity: ComponentActivity) {
     val scope = rememberCoroutineScope()
     var extractedDir by remember { mutableStateOf<File?>(null) }
     var descFile by remember { mutableStateOf<File?>(null) }
     var images by remember { mutableStateOf<List<File>>(emptyList()) }
     var pendingTarget by remember { mutableStateOf<File?>(null) }
-    var status by remember { mutableStateOf("Abre un archivo .hwt para empezar") }
+    var status by remember { mutableStateOf("Abre un .hwt o elige la carpeta Huawei/Themes") }
     var busy by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableIntStateOf(0) }
+
+    var activeThemeFile by remember { mutableStateOf<File?>(null) }
+    var activeFolderDocUri by remember { mutableStateOf<Uri?>(null) }
+    var activeFolderName by remember { mutableStateOf<String?>(null) }
+    var currentTitle by remember { mutableStateOf("mytheme") }
+    var currentSysColor by remember { mutableStateOf<String?>(null) }
+    var currentClockColor by remember { mutableStateOf<String?>(null) }
+
+    var savedThemes by remember { mutableStateOf<List<SavedThemeInfo>>(emptyList()) }
+    var showSavedDialog by remember { mutableStateOf(false) }
+
+    var treeUri by remember { mutableStateOf<Uri?>(null) }
+    var folderThemes by remember { mutableStateOf<List<FolderThemeItem>>(emptyList()) }
+    var showFolderDialog by remember { mutableStateOf(false) }
 
     var showXmlDialog by remember { mutableStateOf(false) }
     var xmlContent by remember { mutableStateOf("") }
     var showSystemColorDialog by remember { mutableStateOf(false) }
     var showClockColorDialog by remember { mutableStateOf(false) }
+
+    fun reloadSavedThemes() {
+        savedThemes = ThemeRepository.listThemes(activity)
+    }
+
+    fun reloadFolderThemes() {
+        val uri = treeUri
+        folderThemes = if (uri != null) ThemesFolderManager.listHwt(activity, uri) else emptyList()
+    }
+
+    LaunchedEffect(Unit) {
+        reloadSavedThemes()
+        treeUri = ThemesFolderManager.getTreeUri(activity)
+        reloadFolderThemes()
+    }
+
+    fun loadExtractedTheme(
+        dest: File,
+        internalFile: File?,
+        folderDocUri: Uri?,
+        folderDocName: String?,
+        fallbackTitle: String,
+        sysColor: String?,
+        clockColor: String?
+    ) {
+        extractedDir = dest
+        descFile = HwtManager.findDescriptionXml(dest)
+        images = HwtManager.listImages(dest)
+        activeThemeFile = internalFile
+        activeFolderDocUri = folderDocUri
+        activeFolderName = folderDocName
+        currentTitle = HwtManager.readThemeTitle(dest) ?: fallbackTitle
+        currentSysColor = sysColor
+        currentClockColor = clockColor
+        refreshKey++
+        val source = when {
+            folderDocName != null -> "Huawei/Themes: $folderDocName"
+            internalFile != null -> "App: ${internalFile.name}"
+            else -> "Archivo externo"
+        }
+        status = "${images.size} imágenes • $source"
+    }
+
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        ThemesFolderManager.saveTreeUri(activity, uri)
+        treeUri = uri
+        reloadFolderThemes()
+        status = "Carpeta Themes vinculada (${folderThemes.size} temas)"
+        showFolderDialog = true
+    }
+
+    fun openFolderTheme(item: FolderThemeItem) {
+        scope.launch {
+            busy = true
+            status = "Abriendo ${item.name} desde Huawei/Themes..."
+            try {
+                val work = File(activity.cacheDir, "work").apply { mkdirs() }
+                val tempHwt = File(work, "from_folder.hwt")
+                val dest = File(work, "extracted")
+                val ok = withContext(Dispatchers.IO) {
+                    ThemesFolderManager.copyToCache(activity, item.uri, tempHwt)
+                }
+                if (!ok) {
+                    status = "No se pudo leer ${item.name}"
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { HwtManager.extract(tempHwt, dest) }
+                val detectedTitle = withContext(Dispatchers.IO) { HwtManager.readThemeTitle(dest) }
+                    ?: item.name.removeSuffix(".hwt")
+                val savedMeta = ThemeRepository.findMetaByTitle(activity, detectedTitle)
+                loadExtractedTheme(
+                    dest = dest,
+                    internalFile = null,
+                    folderDocUri = item.uri,
+                    folderDocName = item.name,
+                    fallbackTitle = detectedTitle,
+                    sysColor = savedMeta?.first,
+                    clockColor = savedMeta?.second
+                )
+                showFolderDialog = false
+            } catch (e: Exception) {
+                status = "Error al abrir de Themes: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun openSavedTheme(info: SavedThemeInfo) {
+        scope.launch {
+            busy = true
+            status = "Abriendo ${info.title}..."
+            try {
+                val work = File(activity.cacheDir, "work").apply { mkdirs() }
+                val dest = File(work, "extracted")
+                withContext(Dispatchers.IO) { HwtManager.extract(info.file, dest) }
+                loadExtractedTheme(
+                    dest = dest,
+                    internalFile = info.file,
+                    folderDocUri = null,
+                    folderDocName = null,
+                    fallbackTitle = info.title,
+                    sysColor = info.sysColor,
+                    clockColor = info.clockColor
+                )
+                showSavedDialog = false
+            } catch (e: Exception) {
+                status = "Error al abrir tema guardado: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -988,16 +1502,22 @@ fun EditorScreen(activity: ComponentActivity) {
                     }
                     HwtManager.extract(hwt, dest)
                 }
-                val list = withContext(Dispatchers.IO) { HwtManager.listImages(dest) }
-                val desc = withContext(Dispatchers.IO) { HwtManager.findDescriptionXml(dest) }
-                extractedDir = dest
-                descFile = desc
-                images = list
-                refreshKey++
-                status = "${list.size} imágenes encontradas. Toca una para reemplazarla."
+                val detectedTitle = withContext(Dispatchers.IO) { HwtManager.readThemeTitle(dest) } ?: "mytheme"
+                val savedMeta = ThemeRepository.findMetaByTitle(activity, detectedTitle)
+                loadExtractedTheme(
+                    dest = dest,
+                    internalFile = null,
+                    folderDocUri = null,
+                    folderDocName = null,
+                    fallbackTitle = detectedTitle,
+                    sysColor = savedMeta?.first,
+                    clockColor = savedMeta?.second
+                )
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
-            } finally { busy = false }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -1015,7 +1535,9 @@ fun EditorScreen(activity: ComponentActivity) {
                 status = "Reemplazada: ${target.name}"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
-            } finally { busy = false }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -1023,21 +1545,131 @@ fun EditorScreen(activity: ComponentActivity) {
         uri ?: return@rememberLauncherForActivityResult
         val dir = extractedDir ?: return@rememberLauncherForActivityResult
         busy = true
-        status = "Guardando .hwt..."
+        status = "Exportando .hwt..."
         scope.launch {
             try {
                 val outHwt = File(activity.cacheDir, "work/theme_out.hwt")
+                val titleForSave = HwtManager.readThemeTitle(dir) ?: currentTitle
                 withContext(Dispatchers.IO) {
                     HwtManager.repack(dir, outHwt)
                     activity.contentResolver.openOutputStream(uri)?.use { out ->
                         outHwt.inputStream().use { it.copyTo(out) }
                     }
+                    val internal = ThemeRepository.saveTheme(
+                        activity, outHwt, titleForSave, currentSysColor, currentClockColor
+                    )
+                    activeThemeFile = internal
+                    currentTitle = titleForSave
                 }
-                status = "Tema guardado correctamente ✅"
+                reloadSavedThemes()
+                status = "Exportado y guardado en app ✅ ($titleForSave)"
             } catch (e: Exception) {
                 status = "Error al guardar: ${e.message}"
-            } finally { busy = false }
+            } finally {
+                busy = false
+            }
         }
+    }
+
+    fun updateActiveThemeInApp() {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true
+            status = "Actualizando tema guardado en app..."
+            try {
+                val outHwt = File(activity.cacheDir, "work/theme_update.hwt")
+                val titleNow = HwtManager.readThemeTitle(dir) ?: currentTitle
+                withContext(Dispatchers.IO) {
+                    HwtManager.repack(dir, outHwt)
+                    val target = activeThemeFile
+                    if (target != null && target.exists()) {
+                        outHwt.copyTo(target, overwrite = true)
+                        ThemeRepository.updateMeta(activity, target, currentSysColor, currentClockColor)
+                        val p = activity.getSharedPreferences("hwt_editor_prefs", Context.MODE_PRIVATE)
+                        p.edit().putString("title_${target.name}", titleNow).apply()
+                    } else {
+                        val saved = ThemeRepository.saveTheme(
+                            activity, outHwt, titleNow, currentSysColor, currentClockColor
+                        )
+                        activeThemeFile = saved
+                    }
+                    currentTitle = titleNow
+                }
+                reloadSavedThemes()
+                status = "Actualizado en biblioteca de la app ✅"
+            } catch (e: Exception) {
+                status = "Error al actualizar: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun saveDirectToThemesFolder() {
+        val dir = extractedDir ?: return
+        val docUri = activeFolderDocUri
+        val docName = activeFolderName
+        if (docUri == null || docName == null) {
+            status = "Este tema no se abrió desde la carpeta Huawei/Themes"
+            return
+        }
+        scope.launch {
+            busy = true
+            status = "Guardando directo en Huawei/Themes/$docName..."
+            try {
+                val outHwt = File(activity.cacheDir, "work/theme_direct.hwt")
+                val titleNow = HwtManager.readThemeTitle(dir) ?: currentTitle
+                val backupFile = withContext(Dispatchers.IO) {
+                    ThemesFolderManager.backupOriginal(activity, docUri, docName)
+                }
+                val ok = withContext(Dispatchers.IO) {
+                    HwtManager.repack(dir, outHwt)
+                    ThemesFolderManager.overwriteDocument(activity, docUri, outHwt)
+                }
+                if (ok) {
+                    // Guardar también una copia en la biblioteca de la app
+                    withContext(Dispatchers.IO) {
+                        ThemeRepository.saveTheme(
+                            activity, outHwt, titleNow, currentSysColor, currentClockColor
+                        )
+                    }
+                    reloadSavedThemes()
+                    reloadFolderThemes()
+                    val backupMsg = backupFile?.let { " • Backup: ${it.name}" } ?: ""
+                    status = "Reemplazado en Huawei/Themes/$docName ✅$backupMsg"
+                } else {
+                    status = "No se pudo sobrescribir $docName (revisa permiso de carpeta)"
+                }
+            } catch (e: Exception) {
+                status = "Error al guardar en Themes: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    if (showSavedDialog) {
+        SavedThemesDialog(
+            themes = savedThemes,
+            onOpen = { openSavedTheme(it) },
+            onDelete = { info ->
+                ThemeRepository.deleteTheme(activity, info.file)
+                if (activeThemeFile == info.file) activeThemeFile = null
+                reloadSavedThemes()
+            },
+            onDismiss = { showSavedDialog = false }
+        )
+    }
+
+    if (showFolderDialog) {
+        FolderThemesDialog(
+            folderName = "Huawei/Themes",
+            themes = folderThemes,
+            onOpen = { openFolderTheme(it) },
+            onChangeFolder = { pickFolder.launch(null) },
+            onRefresh = { reloadFolderThemes() },
+            onDismiss = { showFolderDialog = false }
+        )
     }
 
     if (showXmlDialog) {
@@ -1071,7 +1703,8 @@ fun EditorScreen(activity: ComponentActivity) {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { f.writeText(xmlContent, Charsets.UTF_8) }
-                            status = "description.xml actualizado ✅ Ahora toca Guardar .hwt"
+                            currentTitle = HwtManager.readThemeTitle(extractedDir!!) ?: currentTitle
+                            status = "description.xml actualizado ✅ ($currentTitle)"
                         } catch (e: Exception) {
                             status = "Error al guardar XML: ${e.message}"
                         } finally { busy = false }
@@ -1085,8 +1718,9 @@ fun EditorScreen(activity: ComponentActivity) {
     if (showSystemColorDialog) {
         HsvColorPickerDialog(
             title = "Color de acento del sistema",
-            description = "Elige cualquier color en el espectro. Reemplaza los tonos azules de SystemUI/Ajustes.",
+            description = "Cambia SystemUI/Ajustes (Panel de control, interruptores, anillo de pasos, etc.).",
             confirmLabel = "Aplicar",
+            initialHex = currentSysColor,
             onDismiss = { showSystemColorDialog = false },
             onConfirm = { hex ->
                 val dir = extractedDir
@@ -1094,14 +1728,17 @@ fun EditorScreen(activity: ComponentActivity) {
                 showSystemColorDialog = false
                 busy = true
                 status = "Cambiando color del sistema..."
+                val prev = currentSysColor
                 scope.launch {
                     try {
                         val changes = withContext(Dispatchers.IO) {
-                            HwtManager.replaceAccentColor(dir, File(activity.cacheDir, "tmp_color"), hex)
+                            HwtManager.replaceAccentColor(dir, File(activity.cacheDir, "tmp_color"), hex, prev)
                         }
+                        currentSysColor = hex
                         status = if (changes > 0)
-                            "Color sistema actualizado ($changes cambios) ✅ Ahora toca Guardar .hwt"
-                        else "No se encontraron códigos azules para cambiar"
+                            "Sistema actualizado ($changes cambios) ✅"
+                        else
+                            "No se encontraron colores anteriores para reemplazar"
                     } catch (e: Exception) {
                         status = "Error al cambiar color: ${e.message}"
                     } finally { busy = false }
@@ -1113,8 +1750,9 @@ fun EditorScreen(activity: ComponentActivity) {
     if (showClockColorDialog) {
         HsvColorPickerDialog(
             title = "Color de los números del reloj",
-            description = "Elige el color exacto para los dígitos del reloj. No toca el fondo de pantalla ni personajes.",
+            description = "Cambia solo los dígitos/sprites del reloj de bloqueo. No toca el fondo.",
             confirmLabel = "Aplicar",
+            initialHex = currentClockColor,
             onDismiss = { showClockColorDialog = false },
             onConfirm = { hex ->
                 val dir = extractedDir
@@ -1122,15 +1760,17 @@ fun EditorScreen(activity: ComponentActivity) {
                 showClockColorDialog = false
                 busy = true
                 status = "Cambiando color del reloj..."
+                val prev = currentClockColor
                 scope.launch {
                     try {
                         val res = withContext(Dispatchers.IO) {
-                            HwtManager.replaceClockColor(dir, File(activity.cacheDir, "tmp_clock"), hex)
+                            HwtManager.replaceClockColor(dir, File(activity.cacheDir, "tmp_clock"), hex, prev)
                         }
+                        currentClockColor = hex
                         refreshKey++
                         status = if (res.textChanges > 0 || res.imageChanges > 0) {
                             val files = res.changedFiles.take(4).joinToString(", ")
-                            "Reloj actualizado: ${res.imageChanges} img, ${res.textChanges} XML ($files) ✅ Guarda .hwt"
+                            "Reloj actualizado: ${res.imageChanges} img, ${res.textChanges} XML ($files) ✅"
                         } else {
                             "No se encontraron dígitos o XML del reloj para cambiar"
                         }
@@ -1142,25 +1782,79 @@ fun EditorScreen(activity: ComponentActivity) {
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Text(status, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+    Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+        Text(status, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        if (extractedDir != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 6.dp)
+            ) {
+                Text(
+                    text = "Tema: $currentTitle",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                val sysC = currentSysColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                val clkC = currentClockColor?.let { parseComposeColor(it) } ?: Color.LightGray
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(sysC)
+                        .border(1.dp, Color.Gray, CircleShape)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Sist", fontSize = 10.sp)
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(clkC)
+                        .border(1.dp, Color.Gray, CircleShape)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Reloj", fontSize = 10.sp)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
-                onClick = { pickHwt.launch(arrayOf("*/*")) },
+                onClick = {
+                    if (treeUri == null) pickFolder.launch(null)
+                    else {
+                        reloadFolderThemes()
+                        showFolderDialog = true
+                    }
+                },
                 enabled = !busy,
-                modifier = Modifier.weight(1f)
-            ) { Text("Abrir .hwt", fontSize = 13.sp) }
-            Button(
-                onClick = { saveHwt.launch("mytheme.hwt") },
-                enabled = !busy && extractedDir != null,
-                modifier = Modifier.weight(1f)
-            ) { Text("Guardar .hwt", fontSize = 13.sp) }
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Huawei/Themes", fontSize = 11.sp) }
+
+            OutlinedButton(
+                onClick = {
+                    reloadSavedThemes()
+                    showSavedDialog = true
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Guardados (${savedThemes.size})", fontSize = 11.sp) }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { pickHwt.launch(arrayOf("*/*")) },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Abrir .hwt", fontSize = 11.sp) }
+
             OutlinedButton(
                 onClick = {
                     val f = descFile
@@ -1172,23 +1866,59 @@ fun EditorScreen(activity: ComponentActivity) {
                     } else status = "No se encontró description.xml"
                 },
                 enabled = !busy && descFile != null,
-                modifier = Modifier.weight(1f)
-            ) { Text("Editar XML", fontSize = 12.sp) }
-
-            OutlinedButton(
-                onClick = { showSystemColorDialog = true },
-                enabled = !busy && extractedDir != null,
-                modifier = Modifier.weight(1f)
-            ) { Text("Color sistema", fontSize = 12.sp) }
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Editar XML", fontSize = 11.sp) }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        OutlinedButton(
-            onClick = { showClockColorDialog = true },
-            enabled = !busy && extractedDir != null,
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Color reloj (selector libre)", fontSize = 12.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { showSystemColorDialog = true },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Color sistema", fontSize = 11.sp) }
+
+            OutlinedButton(
+                onClick = { showClockColorDialog = true },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Color reloj", fontSize = 11.sp) }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Si el tema viene de Huawei/Themes, mostrar botón de sobrescritura directa
+        if (activeFolderDocUri != null) {
+            Button(
+                onClick = { saveDirectToThemesFolder() },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+            ) {
+                Text("Guardar directo en Huawei/Themes (${activeFolderName ?: ""})", fontSize = 11.sp)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { updateActiveThemeInApp() },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Actualizar app", fontSize = 11.sp) }
+
+            Button(
+                onClick = { saveHwt.launch("mytheme.hwt") },
+                enabled = !busy && extractedDir != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) { Text("Exportar .hwt", fontSize = 11.sp) }
+        }
 
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
 
@@ -1225,7 +1955,7 @@ fun EditorScreen(activity: ComponentActivity) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(90.dp)
+                                .height(80.dp)
                                 .background(Color(0xFFEEEEEE)),
                             contentAlignment = Alignment.Center
                         ) {
