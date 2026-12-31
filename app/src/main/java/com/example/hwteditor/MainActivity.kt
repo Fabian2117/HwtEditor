@@ -5,9 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
-import android.graphics.Canvas as AndroidCanvas
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -55,88 +52,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { EditorScreen(this) } }
-    }
-}
-
-private object StatusBarThemeTinter {
-    fun tintStatusBar(extractedDir: File, hexColor: String): Int {
-        val parsed = HwtManager.parseHexColor(hexColor) ?: return 0
-        val rgbHex = String.format(Locale.US, "#%06X", parsed and 0xFFFFFF)
-        val argbHex = String.format(Locale.US, "#%08X", 0xFF000000.toInt() or (parsed and 0xFFFFFF))
-        var changes = 0
-
-        val statusKeywords = listOf("status", "signal", "wifi", "battery", "volte", "carrier", "clock_bar", "systemui")
-
-        extractedDir.walkTopDown()
-            .filter { file ->
-                file.isFile &&
-                    file.path.contains("systemui", ignoreCase = true) &&
-                    file.extension.lowercase(Locale.US) in setOf("xml", "theme")
-            }
-            .forEach { xml ->
-                try {
-                    val original = xml.readText(Charsets.UTF_8)
-                    val updated = original.replace(
-                        Regex("""(#[0-9A-Fa-f]{6,8})""")
-                    ) { match ->
-                        val token = match.value.lowercase(Locale.US)
-                        val aroundStart = (match.range.first - 48).coerceAtLeast(0)
-                        val contextWindow = original.substring(aroundStart, match.range.first).lowercase(Locale.US)
-                        val isWhiteOrLight = token == "#ffffff" || token == "#ffffffff" || token == "#e6ffffff" || token == "#ccffffff"
-                        val mentionsBar = statusKeywords.any { it in contextWindow }
-                        if (isWhiteOrLight && mentionsBar) {
-                            changes++
-                            if (match.value.length == 9) argbHex else rgbHex
-                        } else {
-                            match.value
-                        }
-                    }
-                    if (updated != original) {
-                        xml.writeText(updated, Charsets.UTF_8)
-                    }
-                } catch (_: Exception) {
-                }
-            }
-
-        extractedDir.walkTopDown()
-            .filter { file ->
-                file.isFile &&
-                    file.extension.lowercase(Locale.US) == "png" &&
-                    file.path.contains("systemui", ignoreCase = true) &&
-                    !file.path.contains("wallpaper", ignoreCase = true) &&
-                    !file.path.contains("preview", ignoreCase = true) &&
-                    statusKeywords.any { kw -> file.name.lowercase(Locale.US).contains(kw) }
-            }
-            .forEach { png ->
-                try {
-                    val src = BitmapFactory.decodeFile(png.absolutePath) ?: return@forEach
-                    val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-                    val canvas = AndroidCanvas(out)
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        colorFilter = PorterDuffColorFilter(
-                            0xFF000000.toInt() or (parsed and 0xFFFFFF),
-                            PorterDuff.Mode.SRC_IN
-                        )
-                    }
-                    canvas.drawBitmap(src, 0f, 0f, paint)
-                    FileOutputStream(png).use { fos ->
-                        out.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                    }
-                    src.recycle()
-                    out.recycle()
-                    changes++
-                } catch (_: Exception) {
-                }
-            }
-
-        return changes
     }
 }
 
@@ -352,7 +273,6 @@ fun EditorScreen(activity: ComponentActivity) {
     var sysColor by remember { mutableStateOf<String?>(null) }
     var clockColor by remember { mutableStateOf<String?>(null) }
     var dateColor by remember { mutableStateOf<String?>(null) }
-    var statusBarColor by remember { mutableStateOf<String?>(null) }
 
     var savedThemes by remember { mutableStateOf<List<SavedThemeInfo>>(emptyList()) }
     var showSavedDialog by remember { mutableStateOf(false) }
@@ -364,7 +284,6 @@ fun EditorScreen(activity: ComponentActivity) {
     var showSysColor by remember { mutableStateOf(false) }
     var showClockColor by remember { mutableStateOf(false) }
     var showDateColor by remember { mutableStateOf(false) }
-    var showStatusBarColor by remember { mutableStateOf(false) }
     var showAodDialog by remember { mutableStateOf(false) }
 
     fun reloadSaved() {
@@ -833,41 +752,6 @@ fun EditorScreen(activity: ComponentActivity) {
         }
     }
 
-    if (showStatusBarColor) {
-        HsvColorPickerDialog(
-            "Color barra",
-            "Intenta teñir íconos de barra de estado (puede ser ignorado por EMUI/HarmonyOS)",
-            "Aplicar",
-            statusBarColor,
-            { showStatusBarColor = false }
-        ) { hex ->
-            val dir = extractedDir ?: return@HsvColorPickerDialog
-            showStatusBarColor = false
-            scope.launch {
-                busy = true
-                status = "Cambiando color de barra..."
-                try {
-                    val (tinted, accent) = withContext(Dispatchers.IO) {
-                        val t = StatusBarThemeTinter.tintStatusBar(dir, hex)
-                        val a = HwtManager.replaceAccentColor(dir, File(context.cacheDir, "tmp_sb"), hex, statusBarColor)
-                        t to a
-                    }
-                    statusBarColor = hex
-                    refreshKey++
-                    status = if (tinted + accent > 0) {
-                        "Barra: $tinted ajustes/img, $accent acento"
-                    } else {
-                        "Sin recursos editables de barra en este .hwt"
-                    }
-                } catch (e: Exception) {
-                    status = "Error barra: ${e.message}"
-                } finally {
-                    busy = false
-                }
-            }
-        }
-    }
-
     if (showAodDialog) {
         AlertDialog(
             onDismissRequest = { showAodDialog = false },
@@ -978,20 +862,11 @@ fun EditorScreen(activity: ComponentActivity) {
                         ) { Text("Color fecha", fontSize = 11.sp) }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { showStatusBarColor = true },
-                            enabled = !busy && extractedDir != null,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(4.dp)
-                        ) { Text("Color barra", fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = { showAodDialog = true },
-                            enabled = !busy && extractedDir != null,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(4.dp)
-                        ) { Text("AOD circular", fontSize = 11.sp) }
-                    }
+                    OutlinedButton(
+                        onClick = { showAodDialog = true },
+                        enabled = !busy && extractedDir != null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("AOD circular (fondo / imagen)", fontSize = 11.sp) }
 
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider()
