@@ -5,14 +5,19 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +58,10 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -140,6 +148,206 @@ private fun syncPackXmlAndExportSafe(ctx: Context, pack: IconPack?): Pair<Int, S
     return added to uri?.toString()
 }
 
+private object ThemeHtmlIconGenerator {
+    data class GeneratedPackResult(
+        val pack: IconPack,
+        val htmlPath: String
+    )
+
+    private fun normalizeHex(raw: String?): String? {
+        val parsed = raw?.let { HwtManager.parseHexColor(it) } ?: return null
+        return String.format(Locale.US, "#%06X", parsed and 0xFFFFFF)
+    }
+
+    private fun detectPalette(themeDir: File, sysHex: String?, clockHex: String?, dateHex: String?): List<String> {
+        val colors = LinkedHashSet<String>()
+        listOf(sysHex, clockHex, dateHex).mapNotNull(::normalizeHex).forEach { colors.add(it) }
+
+        val wall = HwtManager.findWallpaperImage(themeDir)
+        if (wall != null && wall.isFile) {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
+            val bmp = BitmapFactory.decodeFile(wall.absolutePath, opts)
+            if (bmp != null) {
+                val buckets = HashMap<Int, Int>()
+                for (y in 0 until bmp.height step 2) {
+                    for (x in 0 until bmp.width step 2) {
+                        val p = bmp.getPixel(x, y)
+                        if (((p ushr 24) and 0xFF) < 128) continue
+                        val q = ((p ushr 16) and 0xF0 shl 16) or ((p ushr 8) and 0xF0 shl 8) or (p and 0xF0)
+                        buckets[q] = (buckets[q] ?: 0) + 1
+                    }
+                }
+                bmp.recycle()
+                buckets.entries
+                    .sortedByDescending { it.value }
+                    .take(3)
+                    .forEach { colors.add(String.format(Locale.US, "#%06X", it.key and 0xFFFFFF)) }
+            }
+        }
+
+        if (colors.isEmpty()) colors.addAll(listOf("#6750A4", "#1E1E2E", "#FFFFFF"))
+        if (colors.size == 1) colors.add("#1E1E2E")
+        if (colors.size == 2) colors.add("#FFFFFF")
+        return colors.take(5)
+    }
+
+    private fun escapeHtml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    private fun renderIconBitmap(
+        label: String,
+        primaryColor: Int,
+        secondaryColor: Int,
+        accentColor: Int,
+        sizePx: Int
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val rect = RectF(sizePx * 0.04f, sizePx * 0.04f, sizePx * 0.96f, sizePx * 0.96f)
+        val radius = sizePx * 0.22f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                primaryColor, secondaryColor, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (accentColor and 0x00FFFFFF) or (0x38 shl 24)
+        }
+        canvas.drawCircle(sizePx * 0.76f, sizePx * 0.26f, sizePx * 0.12f, orbPaint)
+
+        val letter = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            textSize = sizePx * 0.42f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        val fm = textPaint.fontMetrics
+        val textY = sizePx * 0.5f - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(letter, sizePx * 0.5f, textY, textPaint)
+        return bmp
+    }
+
+    fun generateHtmlAndPngPack(
+        ctx: Context,
+        themeDir: File,
+        themeTitle: String,
+        sysHex: String?,
+        clockHex: String?,
+        dateHex: String?,
+        sizePx: Int = 256
+    ): GeneratedPackResult {
+        val palette = detectPalette(themeDir, sysHex, clockHex, dateHex)
+        val c1 = HwtManager.parseHexColor(palette[0]) ?: 0xFF6750A4.toInt()
+        val c2 = HwtManager.parseHexColor(palette[1]) ?: 0xFF1E1E2E.toInt()
+        val c3 = HwtManager.parseHexColor(palette[2]) ?: 0xFFFFFFFF.toInt()
+
+        val apps = InstalledAppsExporter.getLauncherApps(ctx).take(120)
+        val safeSlug = themeTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "tema" }.take(20)
+        val packId = "html_${safeSlug}_${System.currentTimeMillis()}"
+        val packDir = File(IconPackRepository.packsRootDir(ctx), packId).apply {
+            File(this, "icons").mkdirs()
+        }
+
+        val mappingJson = JSONObject()
+        val htmlCards = StringBuilder()
+        var count = 0
+
+        for (app in apps) {
+            val fileName = IconPackParser.destinationFileName(app.packageName)
+            val relPath = "icons/$fileName"
+            val outPng = File(packDir, relPath)
+            val bmp = renderIconBitmap(app.label, c1, c2, c3, sizePx)
+            FileOutputStream(outPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+            bmp.recycle()
+            mappingJson.put(app.packageName, relPath)
+            count++
+
+            val initial = app.label.trim().firstOrNull()?.uppercaseChar() ?: 'A'
+            htmlCards.appendLine(
+                """
+                <div class="card">
+                  <div class="icon" style="background:linear-gradient(135deg,${palette[0]},${palette[1]});color:${palette[2]};">$initial</div>
+                  <div class="label">${escapeHtml(app.label)}</div>
+                </div>
+                """.trimIndent()
+            )
+        }
+
+        File(packDir, "manifest.json").writeText(
+            JSONObject().apply {
+                put("name", "HTML $themeTitle")
+                put("author", "HwtEditor")
+                put("version", "1.0")
+                put("emui", "14.0")
+                put("size", sizePx)
+                put("style", "html-palette")
+            }.toString(2),
+            Charsets.UTF_8
+        )
+        File(packDir, "mapping.json").writeText(mappingJson.toString(2), Charsets.UTF_8)
+
+        val htmlDoc = """
+            <!doctype html>
+            <html lang="es">
+            <head>
+              <meta charset="utf-8">
+              <title>Iconos HTML - ${escapeHtml(themeTitle)}</title>
+              <style>
+                body{margin:0;padding:18px;background:#111;color:#fff;font-family:sans-serif}
+                .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:12px}
+                .card{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+                .icon{width:72px;height:72px;border-radius:18px;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:700}
+                .label{font-size:11px;word-break:break-word}
+              </style>
+            </head>
+            <body>
+              <h3>${escapeHtml(themeTitle)} • ${palette.joinToString(" / ")}</h3>
+              <div class="grid">$htmlCards</div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val htmlName = "icons_${safeSlug}.html"
+        DownloadsHelper.saveBytes(ctx, "HwtEditor", htmlName, "text/html", htmlDoc.toByteArray(Charsets.UTF_8))
+
+        val pack = IconPack(
+            id = packId,
+            name = "HTML $themeTitle",
+            author = "HwtEditor",
+            version = "1.0",
+            emui = "14.0",
+            iconSize = sizePx,
+            style = "html-palette",
+            iconCount = count,
+            packDir = packDir,
+            importedAt = System.currentTimeMillis()
+        )
+
+        val prefs = ctx.getSharedPreferences("hwt_icon_packs_prefs", Context.MODE_PRIVATE)
+        val cur = IconPackRepository.listPacks(ctx).filterNot { it.id == packId }.toMutableList().apply { add(0, pack) }
+        val arr = JSONArray()
+        for (pk in cur) {
+            arr.put(JSONObject().apply {
+                put("id", pk.id); put("name", pk.name); put("author", pk.author)
+                put("version", pk.version); put("emui", pk.emui); put("iconSize", pk.iconSize)
+                put("style", pk.style); put("iconCount", pk.iconCount)
+                put("path", pk.packDir.absolutePath); put("importedAt", pk.importedAt)
+            })
+        }
+        prefs.edit().putString("packs_json", arr.toString()).apply()
+
+        return GeneratedPackResult(pack = pack, htmlPath = "Download/HwtEditor/$htmlName")
+    }
+}
+
 private fun hsvColor(h: Float, s: Float, v: Float): Color =
     Color(AndroidColor.HSVToColor(floatArrayOf(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f))))
 
@@ -211,7 +419,7 @@ fun HsvColorPickerDialog(
                         }
                     }
                 ) {
-                    Canvas(Modifier.fillMaxSize()) {
+                    ComposeCanvas(Modifier.fillMaxSize()) {
                         drawRect(Brush.horizontalGradient(listOf(Color.White, pure)), size = size)
                         drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), size = size)
                         val cx = sat * size.width; val cy = (1f - value) * size.height
@@ -240,7 +448,7 @@ fun HsvColorPickerDialog(
                         }
                     }
                 ) {
-                    Canvas(Modifier.fillMaxSize()) {
+                    ComposeCanvas(Modifier.fillMaxSize()) {
                         drawRect(Brush.horizontalGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)), size = size)
                         val hx = (hue / 360f) * size.width
                         drawCircle(Color.White, 10f, Offset(hx, size.height / 2f), style = androidx.compose.ui.graphics.drawscope.Stroke(4f))
@@ -590,6 +798,28 @@ fun EditorScreen(activity: ComponentActivity) {
         }
     }
 
+    fun generateHtmlAndPngPack() {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true; status = "Detectando colores y generando HTML + PNG..."
+            try {
+                val gen = withContext(Dispatchers.IO) {
+                    ThemeHtmlIconGenerator.generateHtmlAndPngPack(
+                        ctx = context,
+                        themeDir = dir,
+                        themeTitle = currentTitle,
+                        sysHex = sysColor,
+                        clockHex = clockColor,
+                        dateHex = dateColor
+                    )
+                }
+                selectedPack = gen.pack
+                reloadPacks()
+                status = "Pack ${gen.pack.name} (${gen.pack.iconCount} PNG) + ${gen.htmlPath} ✅"
+            } catch (e: Exception) { status = "Error HTML/PNG: ${e.message}" } finally { busy = false }
+        }
+    }
+
     fun exportApps() {
         scope.launch {
             busy = true; status = "Exportando apps instaladas..."
@@ -854,6 +1084,13 @@ fun EditorScreen(activity: ComponentActivity) {
                         Button(onClick = { pickPackZip.launch("application/zip") }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Importar pack (.zip)", fontSize = 11.sp) }
                         OutlinedButton(onClick = { exportApps() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar apps", fontSize = 11.sp) }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { generateHtmlAndPngPack() },
+                        enabled = !busy && extractedDir != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(4.dp)
+                    ) { Text("Generar HTML + pack PNG del tema", fontSize = 11.sp) }
                     Spacer(Modifier.height(6.dp))
 
                     if (packs.isEmpty()) {
