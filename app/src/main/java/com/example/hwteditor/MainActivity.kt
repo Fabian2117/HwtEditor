@@ -70,41 +70,44 @@ class MainActivity : ComponentActivity() {
 }
 
 private object ThemeIconCleaner {
-    private val iconFolderNames = setOf("icons", "com.huawei.android.launcher")
-    private val keepFiles = setOf("description.xml", "theme.xml")
-
-    fun clearOldIcons(extractedDir: File): Int {
+    fun wipeIconsModuleCompletely(extractedDir: File): Int {
         var deleted = 0
 
+        // 1. Borrar carpetas completas de íconos y módulos de launcher/iconos
         extractedDir.walkTopDown()
-            .filter { it.isDirectory && it.name.lowercase(Locale.US) in iconFolderNames }
+            .filter { dir ->
+                dir != extractedDir && dir.isDirectory && (
+                    dir.name.equals("icons", ignoreCase = true) ||
+                        dir.name.contains("icon", ignoreCase = true) ||
+                        dir.name.equals("com.huawei.android.launcher", ignoreCase = true) ||
+                        dir.name.startsWith("drawable", ignoreCase = true)
+                    )
+            }
+            .sortedByDescending { it.absolutePath.length }
             .forEach { dir ->
-                dir.listFiles()?.forEach { child ->
-                    if (child.deleteRecursively()) deleted++
-                }
+                if (dir.exists() && dir.deleteRecursively()) deleted++
             }
 
+        // 2. Borrar sub-ZIPs o archivos sueltos de íconos / appfilter / máscaras
         extractedDir.walkTopDown()
             .filter { file ->
                 file.isFile &&
-                    file.name.lowercase(Locale.US) !in keepFiles &&
-                    file.extension.lowercase(Locale.US) in setOf("png", "webp") &&
                     !file.path.contains("wallpaper", ignoreCase = true) &&
                     !file.path.contains("lockscreen", ignoreCase = true) &&
                     !file.path.contains("aod", ignoreCase = true) &&
+                    !file.name.equals("description.xml", ignoreCase = true) &&
                     (
-                        file.parentFile?.name?.contains("icon", ignoreCase = true) == true ||
-                            file.parentFile?.name?.startsWith("drawable", ignoreCase = true) == true
+                        file.name.contains("icon", ignoreCase = true) ||
+                            file.name.equals("appfilter.xml", ignoreCase = true) ||
+                            (file.extension.equals("zip", ignoreCase = true) &&
+                                file.name.contains("launcher", ignoreCase = true))
                         )
             }
             .forEach { file ->
                 if (file.delete()) deleted++
             }
 
-        extractedDir.walkTopDown()
-            .filter { it.isFile && it.name.equals("appfilter.xml", ignoreCase = true) }
-            .forEach { if (it.delete()) deleted++ }
-
+        // 3. Recrear carpeta icons vacía para inyectar desde cero
         File(extractedDir, "icons").mkdirs()
         return deleted
     }
@@ -937,18 +940,17 @@ fun EditorScreen(activity: ComponentActivity) {
     fun applyPackToOpenedTheme(pack: IconPack) {
         val dir = extractedDir ?: return
         scope.launch {
-            busy = true; status = "Limpiando iconos previos y aplicando ${pack.name}..."
+            busy = true; status = "Borrando iconos anteriores y aplicando ${pack.name}..."
             try {
-                val res = withContext(Dispatchers.IO) {
-                    val cleared = ThemeIconCleaner.clearOldIcons(dir)
-                    val injected = IconInjector.injectIcons(dir, pack.packDir)
-                    cleared to injected
+                val (cleared, injectRes) = withContext(Dispatchers.IO) {
+                    val c = ThemeIconCleaner.wipeIconsModuleCompletely(dir)
+                    val r = IconInjector.injectIcons(dir, pack.packDir)
+                    c to r
                 }
-                val (cleared, injectRes) = res
                 images = HwtManager.listImages(dir)
                 refreshKey++
                 val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
-                status = "Limpios: $cleared • Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized})$errMsg"
+                status = "Borrado total: $cleared • Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized})$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
@@ -957,7 +959,7 @@ fun EditorScreen(activity: ComponentActivity) {
         uri ?: return@rememberLauncherForActivityResult
         val pack = selectedPack ?: return@rememberLauncherForActivityResult
         scope.launch {
-            busy = true; status = "Limpiando iconos y aplicando ${pack.name}..."
+            busy = true; status = "Borrando iconos anteriores y aplicando ${pack.name}..."
             try {
                 val work = File(context.cacheDir, "pack_work_${System.currentTimeMillis()}").apply { mkdirs() }
                 val tmpHwt = File(work, "input.hwt"); val extracted = File(work, "extracted")
@@ -965,7 +967,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 val (cleared, injectRes) = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { i -> tmpHwt.outputStream().use { i.copyTo(it) } }
                     HwtManager.extract(tmpHwt, extracted)
-                    val c = ThemeIconCleaner.clearOldIcons(extracted)
+                    val c = ThemeIconCleaner.wipeIconsModuleCompletely(extracted)
                     val r = IconInjector.injectIcons(extracted, pack.packDir)
                     c to r
                 }
@@ -980,7 +982,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 lastExportedHwtPath = "Download/HwtEditor/$finalName"
                 work.deleteRecursively()
                 val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
-                status = "Limpios: $cleared • Iconos: ${injectRes.iconsInjected} -> $finalName$errMsg"
+                status = "Borrado total: $cleared • Iconos: ${injectRes.iconsInjected} -> $finalName$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
