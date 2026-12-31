@@ -28,18 +28,15 @@ data class InjectResult(val iconsInjected: Int, val iconsResized: Int, val icons
 object ThemesFolderManager {
     private const val PREFS = "hwt_editor_prefs"
     private const val KEY = "themes_tree_uri"
-
     fun saveTreeUri(ctx: Context, uri: Uri) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, uri.toString()).apply()
         try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
     }
-
     fun getTreeUri(ctx: Context): Uri? {
         val s = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
         if (s == null) return null
         return Uri.parse(s)
     }
-
     fun queryDisplayName(ctx: Context, uri: Uri): String? {
         return try {
             ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -47,7 +44,6 @@ object ThemesFolderManager {
             }
         } catch (_: Exception) { null }
     }
-
     fun listHwt(ctx: Context, treeUri: Uri): List<FolderThemeItem> {
         val res = mutableListOf<FolderThemeItem>()
         try {
@@ -66,14 +62,12 @@ object ThemesFolderManager {
         } catch (_: Exception) {}
         return res.sortedBy { it.name.lowercase() }
     }
-
     fun copyToCache(ctx: Context, docUri: Uri, out: File): Boolean {
         return try {
             ctx.contentResolver.openInputStream(docUri)?.use { i -> out.outputStream().use { i.copyTo(it) } }
             out.exists() && out.length() > 0
         } catch (_: Exception) { false }
     }
-
     fun overwriteDocument(ctx: Context, docUri: Uri, src: File): Boolean {
         return try {
             val o = ctx.contentResolver.openOutputStream(docUri, "wt") ?: ctx.contentResolver.openOutputStream(docUri, "rwt") ?: ctx.contentResolver.openOutputStream(docUri, "w") ?: return false
@@ -81,7 +75,6 @@ object ThemesFolderManager {
             true
         } catch (_: Exception) { false }
     }
-
     fun backupOriginal(ctx: Context, docUri: Uri, name: String): File? {
         return try {
             val dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backups").apply { mkdirs() }
@@ -97,7 +90,6 @@ object ThemeRepository {
     fun themesDir(ctx: Context): File { return File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "saved_themes").apply { mkdirs() } }
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun sk(n: String) = "sys_$n"; private fun ck(n: String) = "clock_$n"; private fun dk(n: String) = "date_$n"; private fun tk(n: String) = "title_$n"
-
     fun saveTheme(ctx: Context, hwt: File, title: String, sys: String?, clk: String?, dt: String?, prefName: String? = null): File {
         val base = prefName?.takeIf { it.endsWith(".hwt", true) }?.removeSuffix(".hwt")?.removeSuffix(".HWT")?.takeIf { it.isNotBlank() }
             ?: title.replace(Regex("[^a-zA-Z0-9_\\- ]"), "_").trim().ifEmpty { "tema" }
@@ -106,24 +98,20 @@ object ThemeRepository {
         p(ctx).edit().putString(tk(dest.name), title).putString(sk(dest.name), sys).putString(ck(dest.name), clk).putString(dk(dest.name), dt).apply()
         return dest
     }
-
     fun updateMeta(ctx: Context, f: File, sys: String?, clk: String?, dt: String?) {
         p(ctx).edit().putString(sk(f.name), sys).putString(ck(f.name), clk).putString(dk(f.name), dt).apply()
     }
-
     fun listThemes(ctx: Context): List<SavedThemeInfo> {
         val pr = p(ctx)
         return themesDir(ctx).listFiles { f -> f.isFile && f.extension.equals("hwt", true) }?.map { f ->
             SavedThemeInfo(f, pr.getString(tk(f.name), null) ?: f.nameWithoutExtension, pr.getString(sk(f.name), null), pr.getString(ck(f.name), null), pr.getString(dk(f.name), null), f.lastModified())
         }?.sortedByDescending { it.modified } ?: emptyList()
     }
-
     fun findMetaByTitle(ctx: Context, title: String): Triple<String?, String?, String?>? {
         val pr = p(ctx)
         val m = themesDir(ctx).listFiles { f -> f.isFile && f.extension.equals("hwt", true) }?.firstOrNull { f -> pr.getString(tk(f.name), null)?.equals(title, true) == true } ?: return null
         return Triple(pr.getString(sk(m.name), null), pr.getString(ck(m.name), null), pr.getString(dk(m.name), null))
     }
-
     fun deleteTheme(ctx: Context, f: File) {
         f.delete(); p(ctx).edit().remove(sk(f.name)).remove(ck(f.name)).remove(dk(f.name)).remove(tk(f.name)).apply()
     }
@@ -154,7 +142,6 @@ object IconPackRepository {
     private const val KEY = "packs_json"
     fun packsRootDir(ctx: Context): File { return File(ctx.cacheDir, "icon_packs").apply { mkdirs() } }
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
     fun listPacks(ctx: Context): List<IconPack> {
         val raw = p(ctx).getString(KEY, "[]") ?: "[]"
         val out = mutableListOf<IconPack>()
@@ -167,7 +154,6 @@ object IconPackRepository {
         } catch (_: Exception) {}
         return out.sortedByDescending { it.importedAt }
     }
-
     private fun savePacks(ctx: Context, packs: List<IconPack>) {
         val arr = JSONArray()
         for (pk in packs) arr.put(JSONObject().apply {
@@ -176,7 +162,6 @@ object IconPackRepository {
         })
         p(ctx).edit().putString(KEY, arr.toString()).apply()
     }
-
     fun importZip(ctx: Context, uri: Uri): Result<IconPack> {
         return try {
             val tmp = File(ctx.cacheDir, "tmp_pack_${UUID.randomUUID()}").apply { if (exists()) deleteRecursively(); mkdirs() }
@@ -210,12 +195,10 @@ object IconPackRepository {
             Result.success(pack)
         } catch (e: Exception) { Result.failure(e) }
     }
-
     fun deletePack(ctx: Context, pack: IconPack) {
         try { pack.packDir.deleteRecursively() } catch (_: Exception) {}
         savePacks(ctx, listPacks(ctx).filter { it.id != pack.id })
     }
-
     fun loadIconEntries(ctx: Context, pack: IconPack): List<IconEntry> {
         val mf = File(pack.packDir, "mapping.json"); if (!mf.exists()) return emptyList()
         val map = IconPackParser.parseMapping(mf.readText(Charsets.UTF_8))
@@ -258,7 +241,6 @@ object DownloadsHelper {
 
 object InstalledAppsExporter {
     data class AppInfo(val label: String, val packageName: String, val activity: String, val version: String)
-
     fun getLauncherApps(ctx: Context): List<AppInfo> {
         val pm = ctx.packageManager
         val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -273,7 +255,6 @@ object InstalledAppsExporter {
         }
         return map.values.sortedBy { it.label.lowercase() }
     }
-
     fun exportJson(ctx: Context): Pair<Int, String?> {
         val apps = getLauncherApps(ctx); val arr = JSONArray()
         for (a in apps) arr.put(JSONObject().apply { put("label", a.label); put("package", a.packageName); put("activity", a.activity); put("version", a.version) })
@@ -285,7 +266,6 @@ object InstalledAppsExporter {
 object IconInjector {
     private const val MAX_BYTES = 300 * 1024L
     private const val RESIZE_DIM = 256
-
     fun injectIcons(hwtDir: File, packDir: File): InjectResult {
         val mapf = File(packDir, "mapping.json")
         if (!mapf.exists()) return InjectResult(0, 0, 0, "", listOf("No existe mapping.json"))
@@ -322,7 +302,6 @@ object HwtManager {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp")
     private val COMPONENT_NAMES = setOf("com.android.systemui", "com.android.settings", "framework-res", "framework-res-hwext", "com.huawei.android.launcher", "com.android.mms", "ohos.global.systemres")
     private val KNOWN_BLUES = listOf("FF007DFF", "FF007AFF", "FF0A59F7", "FF2196F3", "FF1E88E5", "FF2962FF", "FF3B82F6", "FF0066FF", "FF0080FF", "FF007FFF", "FF1890FF", "FF1A73E8", "FF4285F4", "FF007AFA", "FF0D6EFD", "FF007BFF", "FF2563EB", "FF4F7FFF", "FF3D7EFF", "FF007DFE", "FF007CFD", "FF007BFE", "FF047DFF", "FF0A7DFF", "FF1880FF", "FF297AFF", "FF0072FF", "FF006EFF")
-
     data class ChangeResult(val textChanges: Int, val imageChanges: Int, val changedFiles: List<String>)
     data class AodResult(val changedFiles: List<String>, val usedSource: String)
 
