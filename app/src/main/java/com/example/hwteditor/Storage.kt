@@ -23,6 +23,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
+const val LOG_TAG = "HwtEditor"
+
 data class SavedThemeInfo(
     val file: File,
     val title: String,
@@ -176,9 +178,10 @@ object ThemesFolderManager {
 object ThemeRepository {
     private const val PREFS = "hwt_editor_prefs"
 
-    fun themesDir(ctx: Context): File =
-        File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "saved_themes")
+    fun themesDir(ctx: Context): File {
+        return File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "saved_themes")
             .apply { mkdirs() }
+    }
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -314,8 +317,9 @@ object IconPackRepository {
     private const val PREFS = "hwt_icon_packs_prefs"
     private const val KEY_PACKS = "packs_json"
 
-    fun packsRootDir(ctx: Context): File =
-        File(ctx.cacheDir, "icon_packs").apply { mkdirs() }
+    fun packsRootDir(ctx: Context): File {
+        return File(ctx.cacheDir, "icon_packs").apply { mkdirs() }
+    }
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -426,7 +430,6 @@ object IconPackRepository {
             val cur = listPacks(ctx).toMutableList()
             cur.add(0, pack)
             savePacks(ctx, cur)
-            Log.d(LOG_TAG, "Pack importado: ${pack.name} ($count iconos)")
             Result.success(pack)
         } catch (e: Exception) {
             Log.e(LOG_TAG, "importZip: ${e.message}")
@@ -552,7 +555,6 @@ object InstalledAppsExporter {
             "application/json",
             arr.toString(2).toByteArray(Charsets.UTF_8)
         )
-        Log.d(LOG_TAG, "Exportadas ${apps.size} apps -> $uri")
         return apps.size to uri?.toString()
     }
 }
@@ -581,28 +583,21 @@ object IconInjector {
         val targetDir: File
         val info: String
 
-        when {
-            iconsPath.isDirectory -> {
-                targetDir = iconsPath
-                info = "Carpeta icons/ existente"
-                Log.d(LOG_TAG, "injectIcons: usando icons/ existente")
-            }
-            iconsPath.isFile && HwtManager.isZipFile(iconsPath) -> {
-                nestedTemp = File(
-                    hwtDir.parentFile ?: hwtDir,
-                    "tmp_icons_${System.currentTimeMillis()}"
-                ).apply { if (exists()) deleteRecursively(); mkdirs() }
-                HwtManager.extract(iconsPath, nestedTemp)
-                targetDir = nestedTemp
-                info = "Archivo icons (ZIP) interno extraído y reempaquetado"
-                Log.d(LOG_TAG, "injectIcons: icons es ZIP interno")
-            }
-            else -> {
-                iconsPath.mkdirs()
-                targetDir = iconsPath
-                info = "Carpeta icons/ creada desde cero"
-                Log.d(LOG_TAG, "injectIcons: creando icons/ nueva")
-            }
+        if (iconsPath.isDirectory) {
+            targetDir = iconsPath
+            info = "Carpeta icons/ existente"
+        } else if (iconsPath.isFile && HwtManager.isZipFile(iconsPath)) {
+            nestedTemp = File(
+                hwtDir.parentFile ?: hwtDir,
+                "tmp_icons_${System.currentTimeMillis()}"
+            ).apply { if (exists()) deleteRecursively(); mkdirs() }
+            HwtManager.extract(iconsPath, nestedTemp)
+            targetDir = nestedTemp
+            info = "Archivo icons (ZIP) interno extraído"
+        } else {
+            iconsPath.mkdirs()
+            targetDir = iconsPath
+            info = "Carpeta icons/ creada desde cero"
         }
 
         for ((pkg, rel) in mapping) {
@@ -625,7 +620,6 @@ object IconInjector {
                         sc.recycle()
                         resized++
                         injected++
-                        Log.d(LOG_TAG, "Icono reescalado (>300KB): $pkg")
                     } else {
                         src.copyTo(dest, overwrite = true)
                         injected++
@@ -637,7 +631,6 @@ object IconInjector {
             } catch (e: Exception) {
                 skipped++
                 errors.add("Error con $pkg: ${e.message}")
-                Log.e(LOG_TAG, "injectIcons $pkg: ${e.message}")
             }
         }
 
@@ -651,7 +644,6 @@ object IconInjector {
             }
         }
 
-        Log.d(LOG_TAG, "injectIcons: injected=$injected resized=$resized skipped=$skipped target=$info")
         return InjectResult(injected, resized, skipped, info, errors)
     }
 }
