@@ -1,6 +1,7 @@
 package com.example.hwteditor
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -60,6 +61,83 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { EditorScreen(this) } }
     }
+}
+
+private object LocalIconXmlGenerator {
+    private fun drawableName(pkg: String): String =
+        pkg.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9_]"), "_")
+
+    private fun escapeXml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
+    fun generateOrUpdateAppFilter(
+        apps: List<InstalledAppsExporter.AppInfo>,
+        existingXmlFile: File,
+        outXmlFile: File
+    ): Int {
+        val existingComponents = LinkedHashSet<String>()
+        val existingItems = ArrayList<String>()
+
+        if (existingXmlFile.isFile) {
+            val content = existingXmlFile.readText(Charsets.UTF_8)
+            Regex("""<item\b[^>]*component="([^"]+)"[^>]*/?>""").findAll(content).forEach { match ->
+                val comp = match.groupValues[1]
+                if (existingComponents.add(comp)) {
+                    existingItems.add(match.value)
+                }
+            }
+        }
+
+        var added = 0
+        for (app in apps) {
+            val activityName = app.activity.ifBlank { "MainActivity" }
+            val key = "ComponentInfo{${app.packageName}/$activityName}"
+            if (key in existingComponents) continue
+
+            val drawable = drawableName(app.packageName)
+            existingComponents.add(key)
+            existingItems.add(
+                """    <item component="${escapeXml(key)}" drawable="${escapeXml(drawable)}" label="${escapeXml(app.label)}" />"""
+            )
+            added++
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine("""<?xml version="1.0" encoding="utf-8"?>""")
+        sb.appendLine("<resources>")
+        existingItems.forEach { sb.appendLine(it) }
+        sb.appendLine("</resources>")
+
+        outXmlFile.parentFile?.mkdirs()
+        outXmlFile.writeText(sb.toString(), Charsets.UTF_8)
+        return added
+    }
+}
+
+private fun syncPackXmlAndExportSafe(ctx: Context, pack: IconPack?): Pair<Int, String?> {
+    val apps = InstalledAppsExporter.getLauncherApps(ctx)
+    val baseDir = pack?.packDir ?: File(ctx.filesDir, "custom_pack").apply { mkdirs() }
+    val existingXml = File(baseDir, "appfilter.xml")
+    val stagedXml = File(ctx.cacheDir, "work/appfilter_latest.xml")
+    val added = LocalIconXmlGenerator.generateOrUpdateAppFilter(
+        apps = apps,
+        existingXmlFile = existingXml,
+        outXmlFile = stagedXml
+    )
+    existingXml.parentFile?.mkdirs()
+    stagedXml.copyTo(existingXml, overwrite = true)
+    val uri = DownloadsHelper.saveBytes(
+        ctx,
+        "HwtEditor",
+        "appfilter.xml",
+        "application/xml",
+        stagedXml.readBytes()
+    )
+    return added to uri?.toString()
 }
 
 private fun hsvColor(h: Float, s: Float, v: Float): Color =
@@ -248,7 +326,6 @@ fun EditorScreen(activity: ComponentActivity) {
     var status by remember { mutableStateOf("Abre un .hwt o elige la carpeta Huawei/Themes") }
     var busy by remember { mutableStateOf(false) }
 
-    // --- Tema ---
     var extractedDir by remember { mutableStateOf<File?>(null) }
     var descFile by remember { mutableStateOf<File?>(null) }
     var images by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -276,7 +353,6 @@ fun EditorScreen(activity: ComponentActivity) {
     var showDateColor by remember { mutableStateOf(false) }
     var showAodDialog by remember { mutableStateOf(false) }
 
-    // --- Iconos ---
     var packs by remember { mutableStateOf<List<IconPack>>(emptyList()) }
     var selectedPack by remember { mutableStateOf<IconPack?>(null) }
     var previewPack by remember { mutableStateOf<IconPack?>(null) }
@@ -294,33 +370,11 @@ fun EditorScreen(activity: ComponentActivity) {
         if (selectedPack == null && packs.isNotEmpty()) selectedPack = packs.first()
     }
 
-    fun syncPackXmlAndExport(ctx: Context, pack: IconPack?): Pair<Int, String?> {
-        val apps = InstalledAppsExporter.getLauncherApps(ctx)
-        val baseDir = pack?.packDir ?: File(ctx.filesDir, "custom_pack").apply { mkdirs() }
-        val existingXml = File(baseDir, "appfilter.xml")
-        val stagedXml = File(ctx.cacheDir, "work/appfilter_latest.xml")
-        val added = IconXmlGenerator.generateOrUpdateAppFilter(
-            apps = apps,
-            existingXmlFile = existingXml,
-            outXmlFile = stagedXml,
-            iconsDir = File(baseDir, "icons")
-        )
-        stagedXml.copyTo(existingXml, overwrite = true)
-        val uri = DownloadsHelper.saveBytes(
-            ctx,
-            "HwtEditor",
-            "appfilter.xml",
-            "application/xml",
-            stagedXml.readBytes()
-        )
-        return added to uri?.toString()
-    }
-
     fun autoSyncAppFilter(targetPack: IconPack?, notifyStatus: Boolean = false) {
         scope.launch {
             try {
                 val (added, uri) = withContext(Dispatchers.IO) {
-                    syncPackXmlAndExport(context, targetPack)
+                    syncPackXmlAndExportSafe(context, targetPack)
                 }
                 if (notifyStatus) {
                     status = if (added > 0) {
@@ -541,7 +595,7 @@ fun EditorScreen(activity: ComponentActivity) {
             busy = true; status = "Exportando apps instaladas..."
             try {
                 val (count, uri) = withContext(Dispatchers.IO) { InstalledAppsExporter.exportJson(context) }
-                val (added, xmlUri) = withContext(Dispatchers.IO) { syncPackXmlAndExport(context, selectedPack) }
+                val (added, xmlUri) = withContext(Dispatchers.IO) { syncPackXmlAndExportSafe(context, selectedPack) }
                 status = "Exportadas $count apps (+$added XML) -> ${xmlUri ?: uri ?: "Download/HwtEditor/"}"
             } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
         }
@@ -603,7 +657,6 @@ fun EditorScreen(activity: ComponentActivity) {
         }
     }
 
-    // --- Diálogos ---
     if (showSavedDialog) {
         AlertDialog(
             onDismissRequest = { showSavedDialog = false },
@@ -755,7 +808,6 @@ fun EditorScreen(activity: ComponentActivity) {
         IconPackPreviewDialog(previewPack!!, previewEntries) { previewPack = null }
     }
 
-    // --- UI Unificada ---
     Column(Modifier.fillMaxSize().padding(10.dp)) {
         Text(status, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
@@ -793,7 +845,6 @@ fun EditorScreen(activity: ComponentActivity) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(onClick = { showAodDialog = true }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("AOD circular (fondo / imagen)", fontSize = 11.sp) }
 
-                    // --- Sección de Packs de Iconos integrada ---
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider()
                     Spacer(Modifier.height(8.dp))
@@ -871,7 +922,6 @@ fun EditorScreen(activity: ComponentActivity) {
                         }
                     }
 
-                    // --- Guardado y exportación del tema ---
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider()
                     Spacer(Modifier.height(8.dp))
