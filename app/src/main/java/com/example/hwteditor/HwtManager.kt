@@ -20,8 +20,6 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
-const val LOG_TAG = "HwtEditor"
-
 object HwtManager {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp")
     private val COMPONENT_NAMES = setOf(
@@ -57,18 +55,14 @@ object HwtManager {
             while (e != null) {
                 val out = File(destDir, e.name)
                 if (!out.canonicalPath.startsWith(destDir.canonicalPath)) {
-                    zis.closeEntry()
-                    e = zis.nextEntry
-                    continue
+                    zis.closeEntry(); e = zis.nextEntry; continue
                 }
-                if (e.isDirectory) {
-                    out.mkdirs()
-                } else {
+                if (e.isDirectory) out.mkdirs()
+                else {
                     out.parentFile?.mkdirs()
                     FileOutputStream(out).use { fos -> zis.copyTo(fos) }
                 }
-                zis.closeEntry()
-                e = zis.nextEntry
+                zis.closeEntry(); e = zis.nextEntry
             }
         }
     }
@@ -176,15 +170,18 @@ object HwtManager {
         }
     }
 
-    private fun toHexRgb(c: Int): String =
-        String.format(Locale.US, "%06X", c and 0xFFFFFF)
+    private fun toHexRgb(c: Int): String {
+        return String.format(Locale.US, "%06X", c and 0xFFFFFF)
+    }
 
-    private fun argbLe(c: Int): ByteArray = byteArrayOf(
-        (c and 0xFF).toByte(),
-        ((c ushr 8) and 0xFF).toByte(),
-        ((c ushr 16) and 0xFF).toByte(),
-        ((c ushr 24) and 0xFF).toByte()
-    )
+    private fun argbLe(c: Int): ByteArray {
+        return byteArrayOf(
+            (c and 0xFF).toByte(),
+            ((c ushr 8) and 0xFF).toByte(),
+            ((c ushr 16) and 0xFF).toByte(),
+            ((c ushr 24) and 0xFF).toByte()
+        )
+    }
 
     private fun isBlueCode(hex: String): Boolean {
         val u = hex.uppercase()
@@ -212,9 +209,7 @@ object HwtManager {
             if (isBlueCode(raw) || (prevRgb != null && rp.equals(prevRgb, true))) {
                 count++
                 if (raw.length == 8) "#${raw.substring(0, 2)}$newRgb" else "#$newRgb"
-            } else {
-                m.value
-            }
+            } else m.value
         }
         return out to count
     }
@@ -244,15 +239,10 @@ object HwtManager {
                     if (bytes[i] == t[0] && bytes[i + 1] == t[1] &&
                         bytes[i + 2] == t[2] && bytes[i + 3] == t[3]
                     ) {
-                        bytes[i] = nb[0]
-                        bytes[i + 1] = nb[1]
-                        bytes[i + 2] = nb[2]
-                        bytes[i + 3] = nb[3]
-                        count++
-                        i += 4
-                    } else {
-                        i++
-                    }
+                        bytes[i] = nb[0]; bytes[i + 1] = nb[1]
+                        bytes[i + 2] = nb[2]; bytes[i + 3] = nb[3]
+                        count++; i += 4
+                    } else i++
                 }
             }
             if (count > 0) f.writeBytes(bytes)
@@ -262,29 +252,20 @@ object HwtManager {
         }
     }
 
-    private fun processDirColors(
-        dir: File, newRgb: String, prevRgb: String?,
-        newColor: Int, prevColor: Int?
-    ): Int {
+    private fun processDirColors(dir: File, newRgb: String, prevRgb: String?, newColor: Int, prevColor: Int?): Int {
         var total = 0
         dir.walkTopDown().forEach { f ->
             if (f.isFile) {
                 val ext = f.extension.lowercase()
                 val name = f.name.lowercase()
-                if (ext in setOf("xml", "json", "txt")) {
-                    total += replaceInTextFile(f, newRgb, prevRgb)
-                } else if (name == "resources.arsc" || name.endsWith(".arsc")) {
-                    total += replaceInBinaryFile(f, newColor, prevColor)
-                }
+                if (ext in setOf("xml", "json", "txt")) total += replaceInTextFile(f, newRgb, prevRgb)
+                else if (name == "resources.arsc" || name.endsWith(".arsc")) total += replaceInBinaryFile(f, newColor, prevColor)
             }
         }
         return total
     }
 
-    private fun processNestedZip(
-        zip: File, tmpRoot: File, newRgb: String, prevRgb: String?,
-        newColor: Int, prevColor: Int?
-    ): Int {
+    private fun processNestedZip(zip: File, tmpRoot: File, newRgb: String, prevRgb: String?, newColor: Int, prevColor: Int?): Int {
         var total = 0
         val work = File(tmpRoot, "n_${zip.name.hashCode()}").apply {
             if (exists()) deleteRecursively()
@@ -314,14 +295,9 @@ object HwtManager {
             if (f.isFile) {
                 val name = f.name
                 val ext = f.extension.lowercase()
-                if (name in COMPONENT_NAMES ||
-                    (f.length() < 15_000_000 && isZipFile(f) && ext !in IMAGE_EXTS)
-                ) {
-                    if (isZipFile(f)) {
-                        total += processNestedZip(f, tempDir, newRgb, prevRgb, parsed, prevParsed)
-                    } else if (name in COMPONENT_NAMES) {
-                        total += replaceInBinaryFile(f, parsed, prevParsed)
-                    }
+                if (name in COMPONENT_NAMES || (f.length() < 15_000_000 && isZipFile(f) && ext !in IMAGE_EXTS)) {
+                    if (isZipFile(f)) total += processNestedZip(f, tempDir, newRgb, prevRgb, parsed, prevParsed)
+                    else if (name in COMPONENT_NAMES) total += replaceInBinaryFile(f, parsed, prevParsed)
                 } else if (ext in setOf("xml", "json", "txt") && name != "description.xml") {
                     total += replaceInTextFile(f, newRgb, prevRgb)
                 }
@@ -332,7 +308,7 @@ object HwtManager {
     }
 
     private fun recolorSprite(f: File, target: Int, prev: Int?, dateMode: Boolean): Boolean {
-        try {
+        return try {
             val bo = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, bo)
             if (bo.outWidth <= 0 || bo.outHeight <= 0) return false
@@ -348,20 +324,14 @@ object HwtManager {
             val px = IntArray(w * h)
             bmp.getPixels(px, 0, w, 0, 0, w, h)
 
-            var trans = 0
-            var opaque = 0
-            var light = 0
-            var color = 0
-            var prevM = 0
+            var trans = 0; var opaque = 0; var light = 0; var color = 0; var prevM = 0
             val pr = if (prev != null) (prev ushr 16) and 0xFF else 0
             val pg = if (prev != null) (prev ushr 8) and 0xFF else 0
             val pb = if (prev != null) prev and 0xFF else 0
 
             for (p in px) {
                 val a = (p ushr 24) and 0xFF
-                if (a < 16) {
-                    trans++
-                } else {
+                if (a < 16) trans++ else {
                     opaque++
                     val r = (p ushr 16) and 0xFF
                     val g = (p ushr 8) and 0xFF
@@ -370,15 +340,10 @@ object HwtManager {
                     val mn = minOf(r, g, b)
                     if (mn >= 150 && mx - mn <= 45) light++
                     if (mx - mn > 60) color++
-                    if (prev != null && abs(r - pr) <= 85 && abs(g - pg) <= 85 && abs(b - pb) <= 85) {
-                        prevM++
-                    }
+                    if (prev != null && abs(r - pr) <= 85 && abs(g - pg) <= 85 && abs(b - pb) <= 85) prevM++
                 }
             }
-            if (opaque == 0) {
-                bmp.recycle()
-                return false
-            }
+            if (opaque == 0) { bmp.recycle(); return false }
             val tr = trans.toFloat() / (w * h)
             val lr = light.toFloat() / opaque
             val cr = color.toFloat() / opaque
@@ -388,19 +353,12 @@ object HwtManager {
             val maxC = if (dateMode) 0.18f else 0.12f
             val okDefault = tr >= minT && lr >= minL && cr <= maxC
             val okPrev = prev != null && tr >= 0.08f && prRatio >= 0.12f
-            if (!okDefault && !okPrev) {
-                bmp.recycle()
-                return false
-            }
+            if (!okDefault && !okPrev) { bmp.recycle(); return false }
 
             val tR = (target ushr 16) and 0xFF
             val tG = (target ushr 8) and 0xFF
             val tB = target and 0xFF
-            val prevLum = if (prev != null) {
-                0.299f * pr + 0.587f * pg + 0.114f * pb
-            } else {
-                255f
-            }
+            val prevLum = if (prev != null) 0.299f * pr + 0.587f * pg + 0.114f * pb else 255f
             var changed = 0
             for (i in px.indices) {
                 val p = px[i]
@@ -411,8 +369,7 @@ object HwtManager {
                 val b = p and 0xFF
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
                 val sat = maxOf(r, g, b) - minOf(r, g, b)
-                val matchPrev = prev != null &&
-                    abs(r - pr) <= 95 && abs(g - pg) <= 95 && abs(b - pb) <= 95
+                val matchPrev = prev != null && abs(r - pr) <= 95 && abs(g - pg) <= 95 && abs(b - pb) <= 95
                 if (sat <= 60 || matchPrev) {
                     if (lum < 25f) continue
                     val denom = if (matchPrev && prevLum > 20f) prevLum else 255f
@@ -424,10 +381,7 @@ object HwtManager {
                     if (nr != r || ng != g || nb != b) changed++
                 }
             }
-            if (changed == 0) {
-                bmp.recycle()
-                return false
-            }
+            if (changed == 0) { bmp.recycle(); return false }
             val out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
             bmp.recycle()
             val fmt = when (f.extension.lowercase()) {
@@ -437,9 +391,9 @@ object HwtManager {
             }
             FileOutputStream(f).use { out.compress(fmt, 100, it) }
             out.recycle()
-            return true
+            true
         } catch (e: Exception) {
-            return false
+            false
         }
     }
 
@@ -462,8 +416,7 @@ object HwtManager {
         if (s.contains("clock") || s.contains("time") || s.contains("hour") ||
             s.contains("minute") || s.contains("colon") || s.contains("digit") ||
             s.contains("number") || s.startsWith("num") || s.startsWith("am") ||
-            s.startsWith("pm") || s.contains("_am") || s.contains("_pm")
-        ) return true
+            s.startsWith("pm") || s.contains("_am") || s.contains("_pm")) return true
         if (Regex("^[0-9]{1,2}\\.(png|webp)$").matches(s)) return true
         return s == "colon.png" || s == "colon.webp" || s == "dot.png" || s == "dot.webp"
     }
@@ -487,14 +440,9 @@ object HwtManager {
             val rp = raw.takeLast(6).uppercase()
             if (rp == "FFFFFF" || (prevRgb != null && rp.equals(prevRgb, true)) || isBlueCode(raw)) {
                 count++
-                if (raw.length == 8) {
-                    "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[4]}"
-                } else {
-                    "${m.groupValues[1]}$newRgb${m.groupValues[4]}"
-                }
-            } else {
-                m.value
-            }
+                if (raw.length == 8) "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[4]}"
+                else "${m.groupValues[1]}$newRgb${m.groupValues[4]}"
+            } else m.value
         }
         if (prevRgb != null) {
             res = Regex("#([0-9A-Fa-f]{6,8})").replace(res) { m ->
@@ -502,9 +450,7 @@ object HwtManager {
                 if (raw.takeLast(6).equals(prevRgb, true)) {
                     count++
                     if (raw.length == 8) "#${raw.substring(0, 2)}$newRgb" else "#$newRgb"
-                } else {
-                    m.value
-                }
+                } else m.value
             }
         }
         return res to count
@@ -514,20 +460,14 @@ object HwtManager {
         var count = 0
         fun replHexInLine(line: String): String {
             val low = line.lowercase()
-            if (low.contains("background") || low.contains("wallpaper") || low.contains("bg_")) {
-                return line
-            }
+            if (low.contains("background") || low.contains("wallpaper") || low.contains("bg_")) return line
             return Regex("#([0-9A-Fa-f]{6,8})").replace(line) { m ->
                 val raw = m.groupValues[1]
                 val rp = raw.takeLast(6).uppercase()
-                if (isWhiteOrLight(raw) || isBlueCode(raw) ||
-                    (prevRgb != null && rp.equals(prevRgb, true))
-                ) {
+                if (isWhiteOrLight(raw) || isBlueCode(raw) || (prevRgb != null && rp.equals(prevRgb, true))) {
                     count++
                     if (raw.length == 8) "#${raw.substring(0, 2)}$newRgb" else "#$newRgb"
-                } else {
-                    m.value
-                }
+                } else m.value
             }
         }
         val attr = Regex(
@@ -537,18 +477,11 @@ object HwtManager {
         var res = attr.replace(text) { m ->
             val raw = m.groupValues[2]
             val rp = raw.takeLast(6).uppercase()
-            if (isWhiteOrLight(raw) || isBlueCode(raw) ||
-                (prevRgb != null && rp.equals(prevRgb, true))
-            ) {
+            if (isWhiteOrLight(raw) || isBlueCode(raw) || (prevRgb != null && rp.equals(prevRgb, true))) {
                 count++
-                if (raw.length == 8) {
-                    "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[3]}"
-                } else {
-                    "${m.groupValues[1]}$newRgb${m.groupValues[3]}"
-                }
-            } else {
-                m.value
-            }
+                if (raw.length == 8) "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[3]}"
+                else "${m.groupValues[1]}$newRgb${m.groupValues[3]}"
+            } else m.value
         }
         val tag = Regex(
             "(<color[^>]*name\\s*=\\s*\"[^\"]*(date|week|month|day|calendar|weekday|lunar|solar)[^\"]*\"[^>]*>\\s*#)([0-9A-Fa-f]{6,8})(\\s*</color>)",
@@ -557,18 +490,11 @@ object HwtManager {
         res = tag.replace(res) { m ->
             val raw = m.groupValues[3]
             val rp = raw.takeLast(6).uppercase()
-            if (isWhiteOrLight(raw) || isBlueCode(raw) ||
-                (prevRgb != null && rp.equals(prevRgb, true))
-            ) {
+            if (isWhiteOrLight(raw) || isBlueCode(raw) || (prevRgb != null && rp.equals(prevRgb, true))) {
                 count++
-                if (raw.length == 8) {
-                    "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[4]}"
-                } else {
-                    "${m.groupValues[1]}$newRgb${m.groupValues[4]}"
-                }
-            } else {
-                m.value
-            }
+                if (raw.length == 8) "${m.groupValues[1]}${raw.substring(0, 2)}$newRgb${m.groupValues[4]}"
+                else "${m.groupValues[1]}$newRgb${m.groupValues[4]}"
+            } else m.value
         }
         val lines = res.split("\n").map { line ->
             val low = line.lowercase()
@@ -585,8 +511,7 @@ object HwtManager {
         val nl = f.name.lowercase()
         val pl = f.path.lowercase()
         if (!(nl.contains("clock") || nl.contains("time") || nl.contains("keyguard") ||
-                nl.contains("unlock") || pl.contains("/unlock/"))
-        ) return 0
+                nl.contains("unlock") || pl.contains("/unlock/"))) return 0
         return try {
             val (t, c) = replaceClockText(f.readText(Charsets.UTF_8), newRgb, prevRgb)
             if (c > 0) f.writeText(t, Charsets.UTF_8)
@@ -617,22 +542,17 @@ object HwtManager {
         dir: File, newRgb: String, prevRgb: String?,
         newColor: Int, prevColor: Int?, changed: MutableList<String>
     ): ChangeResult {
-        var tc = 0
-        var ic = 0
+        var tc = 0; var ic = 0
         dir.walkTopDown().forEach { f ->
             if (!f.isFile) return@forEach
             val ext = f.extension.lowercase()
             val n = f.name.lowercase()
             if (ext in setOf("xml", "json", "txt")) {
                 val c = processClockTextFile(f, newRgb, prevRgb)
-                if (c > 0) {
-                    tc += c
-                    changed.add(f.name)
-                }
+                if (c > 0) { tc += c; changed.add(f.name) }
             } else if (ext in IMAGE_EXTS) {
                 if (isClockDigit(n) && recolorSprite(f, newColor, prevColor, false)) {
-                    ic++
-                    changed.add(f.name)
+                    ic++; changed.add(f.name)
                 }
             }
         }
@@ -643,22 +563,17 @@ object HwtManager {
         dir: File, newRgb: String, prevRgb: String?,
         newColor: Int, prevColor: Int?, changed: MutableList<String>
     ): ChangeResult {
-        var tc = 0
-        var ic = 0
+        var tc = 0; var ic = 0
         dir.walkTopDown().forEach { f ->
             if (!f.isFile) return@forEach
             val ext = f.extension.lowercase()
             val n = f.name.lowercase()
             if (ext in setOf("xml", "json", "txt", "lua", "js", "conf", "ini")) {
                 val c = processDateTextFile(f, newRgb, prevRgb, dir.name.contains("date"))
-                if (c > 0) {
-                    tc += c
-                    changed.add(f.name)
-                }
+                if (c > 0) { tc += c; changed.add(f.name) }
             } else if (ext in IMAGE_EXTS) {
                 if (isDateImage(n) && recolorSprite(f, newColor, prevColor, true)) {
-                    ic++
-                    changed.add(f.name)
+                    ic++; changed.add(f.name)
                 }
             }
         }
@@ -669,24 +584,18 @@ object HwtManager {
         zip: File, tmpRoot: File, newRgb: String, prevRgb: String?,
         newColor: Int, prevColor: Int?, isDate: Boolean, changed: MutableList<String>
     ): ChangeResult {
-        var tc = 0
-        var ic = 0
+        var tc = 0; var ic = 0
         val work = File(tmpRoot, "c_${zip.name.hashCode()}").apply {
             if (exists()) deleteRecursively()
             mkdirs()
         }
         try {
             extract(zip, work)
-            val r = if (isDate) {
-                processDateDir(work, newRgb, prevRgb, newColor, prevColor, changed)
-            } else {
-                processClockDir(work, newRgb, prevRgb, newColor, prevColor, changed)
-            }
-            tc += r.textChanges
-            ic += r.imageChanges
+            val r = if (isDate) processDateDir(work, newRgb, prevRgb, newColor, prevColor, changed)
+                    else processClockDir(work, newRgb, prevRgb, newColor, prevColor, changed)
+            tc += r.textChanges; ic += r.imageChanges
             if (tc > 0 || ic > 0) repack(work, zip)
         } catch (e: Exception) {
-            // ignorar
         } finally {
             work.deleteRecursively()
         }
@@ -703,61 +612,43 @@ object HwtManager {
         if (tempDir.exists()) tempDir.deleteRecursively()
         tempDir.mkdirs()
 
-        var tc = 0
-        var ic = 0
+        var tc = 0; var ic = 0
         val changed = mutableListOf<String>()
 
         val unlockDir = File(themeDir, "unlock")
         if (unlockDir.exists()) {
             if (unlockDir.isDirectory) {
-                val r = if (isDate) {
-                    processDateDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
-                } else {
-                    processClockDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
-                }
-                tc += r.textChanges
-                ic += r.imageChanges
+                val r = if (isDate) processDateDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
+                        else processClockDir(unlockDir, newRgb, prevRgb, parsed, prevParsed, changed)
+                tc += r.textChanges; ic += r.imageChanges
             } else if (isZipFile(unlockDir)) {
                 val r = processNestedZipFor(unlockDir, tempDir, newRgb, prevRgb, parsed, prevParsed, isDate, changed)
-                tc += r.textChanges
-                ic += r.imageChanges
+                tc += r.textChanges; ic += r.imageChanges
             }
         }
 
         themeDir.listFiles()?.forEach { f ->
             if (f.isFile && f.name in COMPONENT_NAMES && isZipFile(f)) {
                 val r = processNestedZipFor(f, tempDir, newRgb, prevRgb, parsed, prevParsed, isDate, changed)
-                tc += r.textChanges
-                ic += r.imageChanges
+                tc += r.textChanges; ic += r.imageChanges
             }
         }
 
         themeDir.walkTopDown().forEach { f ->
-            if (f.isFile &&
-                f.extension.lowercase() in setOf("xml", "json", "txt", "lua", "js", "conf", "ini") &&
-                f.name != "description.xml" &&
-                !f.path.contains("/unlock/")
-            ) {
-                val c = if (isDate) {
-                    processDateTextFile(f, newRgb, prevRgb, false)
-                } else {
-                    processClockTextFile(f, newRgb, prevRgb)
-                }
-                if (c > 0) {
-                    tc += c
-                    changed.add(f.name)
-                }
+            if (f.isFile && f.extension.lowercase() in setOf("xml", "json", "txt", "lua", "js", "conf", "ini") &&
+                f.name != "description.xml" && !f.path.contains("/unlock/")) {
+                val c = if (isDate) processDateTextFile(f, newRgb, prevRgb, false)
+                        else processClockTextFile(f, newRgb, prevRgb)
+                if (c > 0) { tc += c; changed.add(f.name) }
             }
         }
 
         if (isDate) {
             themeDir.walkTopDown().forEach { f ->
                 if (f.isFile && f.extension.lowercase() in IMAGE_EXTS &&
-                    !f.path.contains("/unlock/") && isDateImage(f.name)
-                ) {
+                    !f.path.contains("/unlock/") && isDateImage(f.name)) {
                     if (recolorSprite(f, parsed, prevParsed, true)) {
-                        ic++
-                        changed.add(f.name)
+                        ic++; changed.add(f.name)
                     }
                 }
             }
@@ -767,25 +658,13 @@ object HwtManager {
         return ChangeResult(tc, ic, changed.distinct())
     }
 
-    fun replaceClockColor(
-        themeDir: File,
-        tempDir: File,
-        newHex: String,
-        prevHex: String? = null
-    ): ChangeResult {
+    fun replaceClockColor(themeDir: File, tempDir: File, newHex: String, prevHex: String? = null): ChangeResult {
         return replaceUnlockOrDateColor(themeDir, tempDir, newHex, prevHex, false)
     }
 
-    fun replaceDateColor(
-        themeDir: File,
-        tempDir: File,
-        newHex: String,
-        prevHex: String? = null
-    ): ChangeResult {
+    fun replaceDateColor(themeDir: File, tempDir: File, newHex: String, prevHex: String? = null): ChangeResult {
         return replaceUnlockOrDateColor(themeDir, tempDir, newHex, prevHex, true)
     }
-
-    // ==================== AOD ====================
 
     private fun decodeBounds(f: File): Pair<Int, Int>? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -896,11 +775,8 @@ object HwtManager {
         val best = cands.maxByOrNull { aodScore(it) } ?: return 0
         val b = decodeBounds(best) ?: return 0
         val circ = circularAod(src, b.first, b.second)
-        val fmt = if (best.extension.lowercase() == "webp") {
-            Bitmap.CompressFormat.WEBP
-        } else {
-            Bitmap.CompressFormat.PNG
-        }
+        val fmt = if (best.extension.lowercase() == "webp") Bitmap.CompressFormat.WEBP
+                  else Bitmap.CompressFormat.PNG
         FileOutputStream(best).use { circ.compress(fmt, 100, it) }
         circ.recycle()
         changed.add(best.name)
@@ -919,7 +795,6 @@ object HwtManager {
             c = processAodDir(work, src, changed)
             if (c > 0) repack(work, zip)
         } catch (e: Exception) {
-            // ignorar
         } finally {
             work.deleteRecursively()
         }
@@ -954,11 +829,8 @@ object HwtManager {
                 val b = decodeBounds(best)
                 if (b != null) {
                     val circ = circularAod(srcBmp, b.first, b.second)
-                    val fmt = if (best.extension.lowercase() == "webp") {
-                        Bitmap.CompressFormat.WEBP
-                    } else {
-                        Bitmap.CompressFormat.PNG
-                    }
+                    val fmt = if (best.extension.lowercase() == "webp") Bitmap.CompressFormat.WEBP
+                              else Bitmap.CompressFormat.PNG
                     FileOutputStream(best).use { circ.compress(fmt, 100, it) }
                     circ.recycle()
                     changed.add(best.name)
@@ -968,8 +840,7 @@ object HwtManager {
         }
         themeDir.listFiles()?.forEach { f ->
             if (f.isFile && isZipFile(f) &&
-                (f.name in COMPONENT_NAMES || f.name.lowercase().contains("systemui"))
-            ) {
+                (f.name in COMPONENT_NAMES || f.name.lowercase().contains("systemui"))) {
                 total += processAodNested(f, tempDir, srcBmp, changed)
             }
         }
