@@ -1,4 +1,4 @@
- package com.example.hwteditor
+package com.example.hwteditor
 
 import android.app.Activity
 import android.content.ClipData
@@ -66,6 +66,47 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { EditorScreen(this) } }
+    }
+}
+
+private object ThemeIconCleaner {
+    private val iconFolderNames = setOf("icons", "com.huawei.android.launcher")
+    private val keepFiles = setOf("description.xml", "theme.xml")
+
+    fun clearOldIcons(extractedDir: File): Int {
+        var deleted = 0
+
+        extractedDir.walkTopDown()
+            .filter { it.isDirectory && it.name.lowercase(Locale.US) in iconFolderNames }
+            .forEach { dir ->
+                dir.listFiles()?.forEach { child ->
+                    if (child.deleteRecursively()) deleted++
+                }
+            }
+
+        extractedDir.walkTopDown()
+            .filter { file ->
+                file.isFile &&
+                    file.name.lowercase(Locale.US) !in keepFiles &&
+                    file.extension.lowercase(Locale.US) in setOf("png", "webp") &&
+                    !file.path.contains("wallpaper", ignoreCase = true) &&
+                    !file.path.contains("lockscreen", ignoreCase = true) &&
+                    !file.path.contains("aod", ignoreCase = true) &&
+                    (
+                        file.parentFile?.name?.contains("icon", ignoreCase = true) == true ||
+                            file.parentFile?.name?.startsWith("drawable", ignoreCase = true) == true
+                        )
+            }
+            .forEach { file ->
+                if (file.delete()) deleted++
+            }
+
+        extractedDir.walkTopDown()
+            .filter { it.isFile && it.name.equals("appfilter.xml", ignoreCase = true) }
+            .forEach { if (it.delete()) deleted++ }
+
+        File(extractedDir, "icons").mkdirs()
+        return deleted
     }
 }
 
@@ -416,11 +457,11 @@ fun HsvColorPickerDialog(
     }
 
     val basics = listOf(
-        0xFFFFFFFF.toInt(),0xFF000000.toInt(),0xFFF44336.toInt(),0xFFE91E63.toInt(),
-        0xFF9C27B0.toInt(),0xFF673AB7.toInt(),0xFF3F51B5.toInt(),0xFF2196F3.toInt(),
-        0xFF03A9F4.toInt(),0xFF00BCD4.toInt(),0xFF009688.toInt(),0xFF4CAF50.toInt(),
-        0xFF8BC34A.toInt(),0xFFCDDC39.toInt(),0xFFFFEB3B.toInt(),0xFFFFC107.toInt(),
-        0xFFFF9800.toInt(),0xFFFF5722.toInt(),0xFF795548.toInt(),0xFF607D8B.toInt()
+        0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFF44336.toInt(), 0xFFE91E63.toInt(),
+        0xFF9C27B0.toInt(), 0xFF673AB7.toInt(), 0xFF3F51B5.toInt(), 0xFF2196F3.toInt(),
+        0xFF03A9F4.toInt(), 0xFF00BCD4.toInt(), 0xFF009688.toInt(), 0xFF4CAF50.toInt(),
+        0xFF8BC34A.toInt(), 0xFFCDDC39.toInt(), 0xFFFFEB3B.toInt(), 0xFFFFC107.toInt(),
+        0xFFFF9800.toInt(), 0xFFFF5722.toInt(), 0xFF795548.toInt(), 0xFF607D8B.toInt()
     )
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -433,29 +474,30 @@ fun HsvColorPickerDialog(
 
                 var svSize by remember { mutableStateOf(IntSize.Zero) }
                 val pure = hsvColor(hue, 1f, 1f)
-                Box(modifier = Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, Color.Gray, RoundedCornerShape(10.dp))
-                    .onSizeChanged { svSize = it }
-                    .pointerInput(Unit) {
-                        detectTapGestures { o ->
-                            if (svSize.width > 0 && svSize.height > 0) {
-                                sat = (o.x / svSize.width).coerceIn(0f, 1f)
-                                value = 1f - (o.y / svSize.height).coerceIn(0f, 1f)
-                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
-                                hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, Color.Gray, RoundedCornerShape(10.dp))
+                        .onSizeChanged { svSize = it }
+                        .pointerInput(Unit) {
+                            detectTapGestures { o ->
+                                if (svSize.width > 0 && svSize.height > 0) {
+                                    sat = (o.x / svSize.width).coerceIn(0f, 1f)
+                                    value = 1f - (o.y / svSize.height).coerceIn(0f, 1f)
+                                    val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                    hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                                }
                             }
                         }
-                    }
-                    .pointerInput(Unit) {
-                        detectDragGestures { ch, _ ->
-                            ch.consume()
-                            if (svSize.width > 0 && svSize.height > 0) {
-                                sat = (ch.position.x / svSize.width).coerceIn(0f, 1f)
-                                value = 1f - (ch.position.y / svSize.height).coerceIn(0f, 1f)
-                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
-                                hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                        .pointerInput(Unit) {
+                            detectDragGestures { ch, _ ->
+                                ch.consume()
+                                if (svSize.width > 0 && svSize.height > 0) {
+                                    sat = (ch.position.x / svSize.width).coerceIn(0f, 1f)
+                                    value = 1f - (ch.position.y / svSize.height).coerceIn(0f, 1f)
+                                    val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                    hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                                }
                             }
                         }
-                    }
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         drawRect(Brush.horizontalGradient(listOf(Color.White, pure)), size = size)
@@ -468,23 +510,24 @@ fun HsvColorPickerDialog(
                 Spacer(Modifier.height(10.dp))
 
                 var hueW by remember { mutableFloatStateOf(1f) }
-                Box(modifier = Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(13.dp)).border(1.dp, Color.Gray, RoundedCornerShape(13.dp))
-                    .onSizeChanged { hueW = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(Unit) {
-                        detectTapGestures { o ->
-                            hue = (o.x / hueW).coerceIn(0f, 1f) * 360f
-                            val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
-                            hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(13.dp)).border(1.dp, Color.Gray, RoundedCornerShape(13.dp))
+                        .onSizeChanged { hueW = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(Unit) {
+                            detectTapGestures { o ->
+                                hue = (o.x / hueW).coerceIn(0f, 1f) * 360f
+                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                            }
                         }
-                    }
-                    .pointerInput(Unit) {
-                        detectDragGestures { ch, _ ->
-                            ch.consume()
-                            hue = (ch.position.x / hueW).coerceIn(0f, 1f) * 360f
-                            val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
-                            hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                        .pointerInput(Unit) {
+                            detectDragGestures { ch, _ ->
+                                ch.consume()
+                                hue = (ch.position.x / hueW).coerceIn(0f, 1f) * 360f
+                                val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+                                hexText = argbHex(0xFF000000.toInt() or (argb and 0xFFFFFF))
+                            }
                         }
-                    }
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         drawRect(Brush.horizontalGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)), size = size)
@@ -500,7 +543,7 @@ fun HsvColorPickerDialog(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(hexText.uppercase(), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                        Text("H:${hue.toInt()} S:${(sat*100).toInt()}% V:${(value*100).toInt()}%", fontSize = 11.sp)
+                        Text("H:${hue.toInt()} S:${(sat * 100).toInt()}% V:${(value * 100).toInt()}%", fontSize = 11.sp)
                         Text("RGB: $r, $g, $b", fontSize = 11.sp)
                     }
                 }
@@ -509,8 +552,10 @@ fun HsvColorPickerDialog(
                 basics.chunked(10).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                         row.forEach { argb ->
-                            Box(Modifier.weight(1f).height(24.dp).clip(RoundedCornerShape(4.dp)).background(Color(argb))
-                                .border(1.dp, Color.Gray, RoundedCornerShape(4.dp)).clickable { setFromArgb(argb) })
+                            Box(
+                                Modifier.weight(1f).height(24.dp).clip(RoundedCornerShape(4.dp)).background(Color(argb))
+                                    .border(1.dp, Color.Gray, RoundedCornerShape(4.dp)).clickable { setFromArgb(argb) }
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -892,12 +937,18 @@ fun EditorScreen(activity: ComponentActivity) {
     fun applyPackToOpenedTheme(pack: IconPack) {
         val dir = extractedDir ?: return
         scope.launch {
-            busy = true; status = "Aplicando ${pack.name} al tema abierto..."
+            busy = true; status = "Limpiando iconos previos y aplicando ${pack.name}..."
             try {
-                val res = withContext(Dispatchers.IO) { IconInjector.injectIcons(dir, pack.packDir) }
+                val res = withContext(Dispatchers.IO) {
+                    val cleared = ThemeIconCleaner.clearOldIcons(dir)
+                    val injected = IconInjector.injectIcons(dir, pack.packDir)
+                    cleared to injected
+                }
+                val (cleared, injectRes) = res
+                images = HwtManager.listImages(dir)
                 refreshKey++
-                val errMsg = if (res.errors.isNotEmpty()) " • ${res.errors.first()}" else ""
-                status = "Iconos: ${res.iconsInjected} (reescalados ${res.iconsResized})$errMsg"
+                val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
+                status = "Limpios: $cleared • Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized})$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
@@ -906,16 +957,18 @@ fun EditorScreen(activity: ComponentActivity) {
         uri ?: return@rememberLauncherForActivityResult
         val pack = selectedPack ?: return@rememberLauncherForActivityResult
         scope.launch {
-            busy = true; status = "Aplicando iconos de ${pack.name}..."
+            busy = true; status = "Limpiando iconos y aplicando ${pack.name}..."
             try {
                 val work = File(context.cacheDir, "pack_work_${System.currentTimeMillis()}").apply { mkdirs() }
                 val tmpHwt = File(work, "input.hwt"); val extracted = File(work, "extracted")
                 val origName = ThemesFolderManager.queryDisplayName(context, uri) ?: "tema.hwt"
-                withContext(Dispatchers.IO) {
+                val (cleared, injectRes) = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { i -> tmpHwt.outputStream().use { i.copyTo(it) } }
                     HwtManager.extract(tmpHwt, extracted)
+                    val c = ThemeIconCleaner.clearOldIcons(extracted)
+                    val r = IconInjector.injectIcons(extracted, pack.packDir)
+                    c to r
                 }
-                val injectRes = withContext(Dispatchers.IO) { IconInjector.injectIcons(extracted, pack.packDir) }
                 val outHwt = File(work, "out.hwt")
                 withContext(Dispatchers.IO) { HwtManager.repack(extracted, outHwt) }
                 val suffix = pack.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(12)
@@ -927,7 +980,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 lastExportedHwtPath = "Download/HwtEditor/$finalName"
                 work.deleteRecursively()
                 val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
-                status = "Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized}) -> $finalName$errMsg"
+                status = "Limpios: $cleared • Iconos: ${injectRes.iconsInjected} -> $finalName$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
