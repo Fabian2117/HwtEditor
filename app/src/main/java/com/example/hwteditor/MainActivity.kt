@@ -70,45 +70,36 @@ class MainActivity : ComponentActivity() {
 }
 
 private object ThemeIconCleaner {
+    private val targetDirs = setOf("icons", "com.huawei.android.launcher")
+
+    // Limpieza acotada: solo vacía carpetas de íconos y appfilter.xml sin romper preview/estructura del .hwt
     fun wipeIconsModuleCompletely(extractedDir: File): Int {
         var deleted = 0
 
-        // 1. Borrar carpetas completas de íconos y módulos de launcher/iconos
         extractedDir.walkTopDown()
-            .filter { dir ->
-                dir != extractedDir && dir.isDirectory && (
-                    dir.name.equals("icons", ignoreCase = true) ||
-                        dir.name.contains("icon", ignoreCase = true) ||
-                        dir.name.equals("com.huawei.android.launcher", ignoreCase = true) ||
-                        dir.name.startsWith("drawable", ignoreCase = true)
-                    )
-            }
+            .filter { dir -> dir != extractedDir && dir.isDirectory && dir.name.lowercase(Locale.US) in targetDirs }
             .sortedByDescending { it.absolutePath.length }
             .forEach { dir ->
-                if (dir.exists() && dir.deleteRecursively()) deleted++
+                dir.listFiles()?.forEach { child ->
+                    if (child.deleteRecursively()) deleted++
+                }
             }
 
-        // 2. Borrar sub-ZIPs o archivos sueltos de íconos / appfilter / máscaras
         extractedDir.walkTopDown()
             .filter { file ->
                 file.isFile &&
+                    !file.path.contains("preview", ignoreCase = true) &&
                     !file.path.contains("wallpaper", ignoreCase = true) &&
                     !file.path.contains("lockscreen", ignoreCase = true) &&
                     !file.path.contains("aod", ignoreCase = true) &&
-                    !file.name.equals("description.xml", ignoreCase = true) &&
-                    (
-                        file.name.contains("icon", ignoreCase = true) ||
-                            file.name.equals("appfilter.xml", ignoreCase = true) ||
-                            (file.extension.equals("zip", ignoreCase = true) &&
-                                file.name.contains("launcher", ignoreCase = true))
-                        )
+                    file.name.equals("appfilter.xml", ignoreCase = true)
             }
             .forEach { file ->
                 if (file.delete()) deleted++
             }
 
-        // 3. Recrear carpeta icons vacía para inyectar desde cero
         File(extractedDir, "icons").mkdirs()
+        File(extractedDir, "com.huawei.android.launcher").mkdirs()
         return deleted
     }
 }
@@ -940,7 +931,7 @@ fun EditorScreen(activity: ComponentActivity) {
     fun applyPackToOpenedTheme(pack: IconPack) {
         val dir = extractedDir ?: return
         scope.launch {
-            busy = true; status = "Borrando iconos anteriores y aplicando ${pack.name}..."
+            busy = true; status = "Limpiando iconos y aplicando ${pack.name}..."
             try {
                 val (cleared, injectRes) = withContext(Dispatchers.IO) {
                     val c = ThemeIconCleaner.wipeIconsModuleCompletely(dir)
@@ -950,7 +941,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 images = HwtManager.listImages(dir)
                 refreshKey++
                 val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
-                status = "Borrado total: $cleared • Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized})$errMsg"
+                status = "Limpieza acotada: $cleared • Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized})$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
@@ -959,7 +950,7 @@ fun EditorScreen(activity: ComponentActivity) {
         uri ?: return@rememberLauncherForActivityResult
         val pack = selectedPack ?: return@rememberLauncherForActivityResult
         scope.launch {
-            busy = true; status = "Borrando iconos anteriores y aplicando ${pack.name}..."
+            busy = true; status = "Limpiando iconos y aplicando ${pack.name}..."
             try {
                 val work = File(context.cacheDir, "pack_work_${System.currentTimeMillis()}").apply { mkdirs() }
                 val tmpHwt = File(work, "input.hwt"); val extracted = File(work, "extracted")
@@ -982,7 +973,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 lastExportedHwtPath = "Download/HwtEditor/$finalName"
                 work.deleteRecursively()
                 val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
-                status = "Borrado total: $cleared • Iconos: ${injectRes.iconsInjected} -> $finalName$errMsg"
+                status = "Limpieza acotada: $cleared • Iconos: ${injectRes.iconsInjected} -> $finalName$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
