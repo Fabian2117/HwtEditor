@@ -19,14 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -63,17 +60,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { EditorScreen(this) } }
     }
-}
-
-private fun parseComposeColor(hex: String): Color? {
-    val clean = hex.trim().removePrefix("#")
-    return try {
-        when (clean.length) {
-            6 -> Color((0xFF000000L or clean.toLong(16)).toInt())
-            8 -> Color(clean.toLong(16).toInt())
-            else -> null
-        }
-    } catch (_: Exception) { null }
 }
 
 private fun hsvColor(h: Float, s: Float, v: Float): Color =
@@ -259,7 +245,6 @@ fun EditorScreen(activity: ComponentActivity) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Abre un .hwt o elige la carpeta Huawei/Themes") }
     var busy by remember { mutableStateOf(false) }
 
@@ -304,7 +289,10 @@ fun EditorScreen(activity: ComponentActivity) {
         val u = treeUri
         folderThemes = if (u != null) ThemesFolderManager.listHwt(context, u) else emptyList()
     }
-    fun reloadPacks() { packs = IconPackRepository.listPacks(context) }
+    fun reloadPacks() {
+        packs = IconPackRepository.listPacks(context)
+        if (selectedPack == null && packs.isNotEmpty()) selectedPack = packs.first()
+    }
 
     LaunchedEffect(Unit) {
         reloadSaved()
@@ -515,6 +503,19 @@ fun EditorScreen(activity: ComponentActivity) {
         }
     }
 
+    fun applyPackToOpenedTheme(pack: IconPack) {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true; status = "Aplicando ${pack.name} al tema abierto..."
+            try {
+                val res = withContext(Dispatchers.IO) { IconInjector.injectIcons(dir, pack.packDir) }
+                refreshKey++
+                val errMsg = if (res.errors.isNotEmpty()) " • ${res.errors.first()}" else ""
+                status = "Iconos: ${res.iconsInjected} (reescalados ${res.iconsResized})$errMsg"
+            } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
+        }
+    }
+
     val pickHwtForPack = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val pack = selectedPack ?: return@rememberLauncherForActivityResult
@@ -539,7 +540,8 @@ fun EditorScreen(activity: ComponentActivity) {
                 lastExportedHwtUri = savedUri
                 lastExportedHwtPath = "Download/HwtEditor/$finalName"
                 work.deleteRecursively()
-                status = "Iconos inyectados: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized}) -> $finalName"
+                val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
+                status = "Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized}) -> $finalName$errMsg"
             } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
         }
     }
@@ -709,88 +711,105 @@ fun EditorScreen(activity: ComponentActivity) {
         IconPackPreviewDialog(previewPack!!, previewEntries) { previewPack = null }
     }
 
-    // --- UI Principal ---
+    // --- UI Unificada ---
     Column(Modifier.fillMaxSize().padding(10.dp)) {
-        TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Tema") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Iconos") })
-        }
-        Spacer(Modifier.height(6.dp))
         Text(status, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
 
-        if (tab == 0) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(Modifier.fillMaxWidth()) {
-                        if (extractedDir != null) {
-                            Text("Tema: $currentTitle • ${originalFileName}", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = { if (treeUri == null) pickFolder.launch(null) else { reloadFolder(); showFolderDialog = true } }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Huawei/Themes", fontSize = 11.sp) }
-                            OutlinedButton(onClick = { reloadSaved(); showSavedDialog = true }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardados (${savedThemes.size})", fontSize = 11.sp) }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = { launchOpenHwt() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Abrir .hwt", fontSize = 11.sp) }
-                            OutlinedButton(onClick = {
-                                val f = descFile
-                                if (f != null && f.exists()) scope.launch { xmlContent = withContext(Dispatchers.IO) { f.readText() }; showXmlDialog = true } else status = "Sin description.xml"
-                            }, enabled = !busy && descFile != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Editar XML", fontSize = 11.sp) }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { showSysColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color sistema", fontSize = 11.sp) }
-                            OutlinedButton(onClick = { showClockColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color reloj", fontSize = 11.sp) }
-                            OutlinedButton(onClick = { showDateColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color fecha", fontSize = 11.sp) }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(onClick = { showAodDialog = true }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("AOD circular (fondo / imagen)", fontSize = 11.sp) }
-                        Spacer(Modifier.height(6.dp))
-                        Button(onClick = { overwriteTheme() }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("Sobrescribir tema ($originalFileName)", fontSize = 12.sp) }
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { saveToApp() }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardar en app", fontSize = 11.sp) }
-                            OutlinedButton(onClick = { saveHwt.launch(originalFileName) }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar copia", fontSize = 11.sp) }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        if (images.isNotEmpty()) {
-                            Text("Imágenes (${images.size}) - toca para reemplazar", fontSize = 11.sp)
-                            Spacer(Modifier.height(4.dp))
-                        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (extractedDir != null) {
+                        Text("Tema: $currentTitle • $originalFileName", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
                     }
-                }
-                gridItems(images) { file ->
-                    val bmp by produceState<Bitmap?>(null, file.absolutePath, file.lastModified(), refreshKey) {
-                        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 4 }) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { if (treeUri == null) pickFolder.launch(null) else { reloadFolder(); showFolderDialog = true } }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Huawei/Themes", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { reloadSaved(); showSavedDialog = true }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardados (${savedThemes.size})", fontSize = 11.sp) }
                     }
-                    Column(Modifier.clickable(enabled = !busy) { pendingTarget = file; pickImage.launch("image/*") }) {
-                        Box(Modifier.fillMaxWidth().height(78.dp).background(Color(0xFFEEEEEE)), contentAlignment = Alignment.Center) {
-                            if (bmp != null) Image(bmp!!.asImageBitmap(), file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        }
-                        Text(file.name, fontSize = 9.sp, maxLines = 1)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { launchOpenHwt() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Abrir .hwt", fontSize = 11.sp) }
+                        OutlinedButton(onClick = {
+                            val f = descFile
+                            if (f != null && f.exists()) scope.launch { xmlContent = withContext(Dispatchers.IO) { f.readText() }; showXmlDialog = true } else status = "Sin description.xml"
+                        }, enabled = !busy && descFile != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Editar XML", fontSize = 11.sp) }
                     }
-                }
-            }
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { showSysColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color sistema", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { showClockColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color reloj", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { showDateColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color fecha", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { showAodDialog = true }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("AOD circular (fondo / imagen)", fontSize = 11.sp) }
+
+                    // --- Sección de Packs de Iconos integrada ---
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Text("Packs de iconos (${packs.size})", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(onClick = { pickPackZip.launch("application/zip") }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Importar pack (.zip)", fontSize = 11.sp) }
                         OutlinedButton(onClick = { exportApps() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar apps", fontSize = 11.sp) }
                     }
-                }
-                if (lastExportedHwtPath != null) {
-                    item {
+                    Spacer(Modifier.height(6.dp))
+
+                    if (packs.isEmpty()) {
+                        Text("Sin packs importados (manifest.json + mapping.json + icons/).", fontSize = 11.sp)
+                    } else {
+                        packs.forEach { pack ->
+                            val isSelected = selectedPack?.id == pack.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                tonalElevation = if (isSelected) 6.dp else 2.dp,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { selectedPack = pack }
+                            ) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(pack.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text("Por ${pack.author} • v${pack.version} • ${pack.iconCount} iconos", fontSize = 10.sp)
+                                        }
+                                        if (isSelected) Text("ACTIVO", fontSize = 9.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = {
+                                            previewPack = pack
+                                            scope.launch { previewEntries = withContext(Dispatchers.IO) { IconPackRepository.loadIconEntries(context, pack) } }
+                                        }, contentPadding = PaddingValues(8.dp, 2.dp)) { Text("Ver", fontSize = 10.sp) }
+                                        Button(
+                                            onClick = { selectedPack = pack; applyPackToOpenedTheme(pack) },
+                                            enabled = !busy && extractedDir != null,
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Aplicar al tema", fontSize = 10.sp) }
+                                        OutlinedButton(
+                                            onClick = { selectedPack = pack; pickHwtForPack.launch("*/*") },
+                                            enabled = !busy,
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Otro .hwt", fontSize = 10.sp) }
+                                        OutlinedButton(
+                                            onClick = { IconPackRepository.deletePack(context, pack); if (selectedPack?.id == pack.id) selectedPack = null; reloadPacks() },
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Borrar", fontSize = 10.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (lastExportedHwtPath != null) {
+                        Spacer(Modifier.height(6.dp))
                         Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(8.dp)) {
-                                Text("Tema generado: ${lastExportedHwtPath}", fontSize = 11.sp)
+                                Text("Tema generado: $lastExportedHwtPath", fontSize = 11.sp)
                                 Spacer(Modifier.height(4.dp))
                                 Button(onClick = {
                                     val uri = lastExportedHwtUri ?: return@Button
@@ -800,40 +819,40 @@ fun EditorScreen(activity: ComponentActivity) {
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                         }
                                         context.startActivity(i)
-                                    } catch (e: Exception) {
-                                        status = "No se pudo abrir con Temas. Ruta: ${lastExportedHwtPath}"
+                                    } catch (_: Exception) {
+                                        status = "No se pudo abrir con Temas. Ruta: $lastExportedHwtPath"
                                     }
                                 }) { Text("Abrir con Temas", fontSize = 11.sp) }
                             }
                         }
                     }
-                }
-                if (packs.isEmpty()) {
-                    item { Text("No hay packs importados. Usa 'Importar pack (.zip)' con manifest.json + mapping.json + icons/.", fontSize = 12.sp) }
-                } else {
-                    listItems(packs) { pack ->
-                        val isSelected = selectedPack?.id == pack.id
-                        Surface(shape = RoundedCornerShape(10.dp), tonalElevation = if (isSelected) 6.dp else 2.dp, modifier = Modifier.fillMaxWidth().clickable { selectedPack = pack }) {
-                            Column(Modifier.padding(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(pack.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Text("Por ${pack.author} • v${pack.version} • ${pack.iconCount} iconos • ${pack.iconSize}px", fontSize = 10.sp)
-                                    }
-                                    if (isSelected) Text("SELECCIONADO", fontSize = 9.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Button(onClick = {
-                                        previewPack = pack
-                                        scope.launch { previewEntries = withContext(Dispatchers.IO) { IconPackRepository.loadIconEntries(context, pack) } }
-                                    }, contentPadding = PaddingValues(8.dp, 4.dp)) { Text("Ver iconos", fontSize = 11.sp) }
-                                    Button(onClick = { selectedPack = pack; pickHwtForPack.launch("*/*") }, contentPadding = PaddingValues(8.dp, 4.dp)) { Text("Aplicar a .hwt", fontSize = 11.sp) }
-                                    OutlinedButton(onClick = { IconPackRepository.deletePack(context, pack); if (selectedPack?.id == pack.id) selectedPack = null; reloadPacks() }, contentPadding = PaddingValues(8.dp, 4.dp)) { Text("Eliminar", fontSize = 11.sp) }
-                                }
-                            }
-                        }
+
+                    // --- Guardado y exportación del tema ---
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { overwriteTheme() }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("Sobrescribir tema ($originalFileName)", fontSize = 12.sp) }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { saveToApp() }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardar en app", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { saveHwt.launch(originalFileName) }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar copia", fontSize = 11.sp) }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    if (images.isNotEmpty()) {
+                        Text("Imágenes (${images.size}) - toca para reemplazar", fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
+            gridItems(images) { file ->
+                val bmp by produceState<Bitmap?>(null, file.absolutePath, file.lastModified(), refreshKey) {
+                    value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 4 }) }
+                }
+                Column(Modifier.clickable(enabled = !busy) { pendingTarget = file; pickImage.launch("image/*") }) {
+                    Box(Modifier.fillMaxWidth().height(78.dp).background(Color(0xFFEEEEEE)), contentAlignment = Alignment.Center) {
+                        if (bmp != null) Image(bmp!!.asImageBitmap(), file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                    Text(file.name, fontSize = 9.sp, maxLines = 1)
                 }
             }
         }
