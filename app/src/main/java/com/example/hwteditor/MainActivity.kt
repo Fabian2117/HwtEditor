@@ -1,4 +1,4 @@
-package com.example.hwteditor
+ package com.example.hwteditor
 
 import android.app.Activity
 import android.content.ClipData
@@ -90,7 +90,8 @@ private object LocalIconXmlGenerator {
 
         if (existingXmlFile.isFile) {
             val content = existingXmlFile.readText(Charsets.UTF_8)
-            Regex("""<item\b[^>]*component="([^"]+)"[^>]*/?>""").findAll(content).forEach { match ->
+            val pattern = Regex("<item\\b[^>]*component=\"([^\"]+)\"[^>]*/?>")
+            pattern.findAll(content).forEach { match ->
                 val comp = match.groupValues[1]
                 if (existingComponents.add(comp)) {
                     existingItems.add(match.value)
@@ -107,13 +108,13 @@ private object LocalIconXmlGenerator {
             val drawable = drawableName(app.packageName)
             existingComponents.add(key)
             existingItems.add(
-                """    <item component="${escapeXml(key)}" drawable="${escapeXml(drawable)}" label="${escapeXml(app.label)}" />"""
+                "    <item component=\"${escapeXml(key)}\" drawable=\"${escapeXml(drawable)}\" label=\"${escapeXml(app.label)}\" />"
             )
             added++
         }
 
         val sb = StringBuilder()
-        sb.appendLine("""<?xml version="1.0" encoding="utf-8"?>""")
+        sb.appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
         sb.appendLine("<resources>")
         existingItems.forEach { sb.appendLine(it) }
         sb.appendLine("</resources>")
@@ -149,10 +150,11 @@ private fun syncPackXmlAndExportSafe(ctx: Context, pack: IconPack?): Pair<Int, S
 private object FlexiblePackImporter {
     fun importZipWithoutManifest(ctx: Context, uri: Uri): Result<IconPack> {
         return try {
-            val displayName = ThemesFolderManager.queryDisplayName(ctx, uri)
+            val rawName = ThemesFolderManager.queryDisplayName(ctx, uri)
                 ?.removeSuffix(".zip")?.removeSuffix(".ZIP")
                 ?.ifBlank { "pack_externo" } ?: "pack_externo"
-            val packId = "ext_${displayName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(20)}_${System.currentTimeMillis()}"
+            val safeSlug = rawName.replace(Regex("[^A-Za-z0-9_-]"), "_").take(20)
+            val packId = "ext_${safeSlug}_${System.currentTimeMillis()}"
             val rootDir = File(IconPackRepository.packsRootDir(ctx), packId)
             val tempExtract = File(ctx.cacheDir, "pack_ext_${System.currentTimeMillis()}").apply { mkdirs() }
 
@@ -177,8 +179,9 @@ private object FlexiblePackImporter {
             } ?: return Result.failure(Exception("No se pudo abrir el ZIP"))
 
             val iconsDest = File(rootDir, "icons").apply { mkdirs() }
+            val supportedExts = setOf("png", "webp", "jpg", "jpeg")
             val imageFiles = tempExtract.walkTopDown().filter { file ->
-                file.isFile && file.extension.lowercase(Locale.US) in setOf("png", "webp", "jpg", "jpeg")
+                file.isFile && file.extension.lowercase(Locale.US) in supportedExts
             }.toList()
 
             if (imageFiles.isEmpty()) {
@@ -203,7 +206,6 @@ private object FlexiblePackImporter {
                 mappingJson.put(pkgKey, "icons/$baseName.png")
             }
 
-            // Si ya venía mapping.json o appfilter.xml en el ZIP, conservarlos o fusionar claves
             val existingMappingFile = tempExtract.walkTopDown().firstOrNull { it.isFile && it.name.equals("mapping.json", true) }
             if (existingMappingFile != null) {
                 try {
@@ -222,7 +224,6 @@ private object FlexiblePackImporter {
                 existingAppFilter.copyTo(File(rootDir, "appfilter.xml"), overwrite = true)
             }
 
-            // Manifest opcional: solo se crea internamente para el repositorio de la app si no venía en el ZIP
             val manifestFile = File(rootDir, "manifest.json")
             val importedManifest = tempExtract.walkTopDown().firstOrNull { it.isFile && it.name.equals("manifest.json", true) }
             if (importedManifest != null) {
@@ -230,7 +231,7 @@ private object FlexiblePackImporter {
             } else {
                 manifestFile.writeText(
                     JSONObject().apply {
-                        put("name", displayName)
+                        put("name", rawName)
                         put("author", "Externo")
                         put("version", "1.0")
                         put("emui", "14.0")
@@ -246,7 +247,7 @@ private object FlexiblePackImporter {
 
             val pack = IconPack(
                 id = packId,
-                name = displayName,
+                name = rawName,
                 author = "Externo",
                 version = "1.0",
                 emui = "14.0",
@@ -346,32 +347,32 @@ private object ThemeAiPromptBuilder {
         DownloadsHelper.saveBytes(ctx, "HwtEditor", dataName, "application/json", payload.toString(2).toByteArray(Charsets.UTF_8))
 
         val focusList = (if (newApps.isNotEmpty()) newApps else apps.take(40))
-            .joinToString("\n") { "- ${it.label} | ${it.packageName} \vert{}${it.activity}" }
+            .joinToString("\n") { "- ${it.label} | ${it.packageName} | ${it.activity}" }
 
-        val prompt = """
-Actúa como diseñador de temas para EMUI/HarmonyOS (.hwt) y generador de packs de íconos.
-Adapta el estilo visual del tema "$themeTitle" (archivo: $fileName) a las aplicaciones detectadas en el dispositivo.
+        val prompt = listOf(
+            "Actúa como diseñador de temas para EMUI/HarmonyOS (.hwt) y generador de packs de íconos.",
+            "Adapta el estilo visual del tema \"$themeTitle\" (archivo: $fileName) a las aplicaciones detectadas en el dispositivo.",
+            "",
+            "Colores actuales del tema:",
+            "- Sistema: ${sysColor ?: "no definido"}",
+            "- Reloj: ${clockColor ?: "no definido"}",
+            "- Fecha: ${dateColor ?: "no definido"}",
+            "",
+            "Resumen de apps:",
+            "- Total detectadas: ${apps.size}",
+            "- Apps nuevas desde la última revisión: ${newApps.size}",
+            "- Archivo de datos generado: Download/HwtEditor/$dataName",
+            "",
+            "Apps prioritarias para alinear al tema \"$themeTitle\":",
+            focusList,
+            "",
+            "Entrega:",
+            "1. Un mapping.json válido (\"packageName\": \"icons/packageName.png\") para las apps prioritarias.",
+            "2. Un appfilter.xml compatible con los componentes listados.",
+            "3. Si generas SVG/HTML para rasterizar a PNG (256x256 o 512x512), mantén coherencia con el nombre \"$themeTitle\" y sus colores."
+        ).joinToString("\n")
 
-Colores actuales del tema:
-- Sistema: ${sysColor ?: "no definido"}
-- Reloj: ${clockColor ?: "no definido"}
-- Fecha: ${dateColor ?: "no definido"}
-
-Resumen de apps:
-- Total detectadas: ${apps.size}
-- Apps nuevas desde la última revisión: ${newApps.size}
-- Archivo de datos generado: Download/HwtEditor/$dataName
-
-Apps prioritarias para alinear al tema "$themeTitle":
-$focusList
-
-Entrega:
-1. Un `mapping.json` válido (`"packageName": "icons/packageName.png"`) para las apps prioritarias.
-2. Un `appfilter.xml` compatible con los componentes listados.
-3. Si generas SVG/HTML para rasterizar a PNG (256x256 o 512x512), mantén coherencia con el nombre "$themeTitle" y sus colores.
-        """.trimIndent()
-
-        val slug = themeTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "tema" }.take(20)
+        val slug = themeTitle.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "tema" }.take(20)
         val promptName = "ai_theme_prompt_${slug}.txt"
         DownloadsHelper.saveBytes(ctx, "HwtEditor", promptName, "text/plain", prompt.toByteArray(Charsets.UTF_8))
 
@@ -499,8 +500,8 @@ fun HsvColorPickerDialog(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(hexText.uppercase(), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                        Text("H:${hue.toInt()} S:${(sat*100).toInt()}\% V:${(value*100).toInt()}%", fontSize = 11.sp)
-                        Text("RGB: $r, $g,$b", fontSize = 11.sp)
+                        Text("H:${hue.toInt()} S:${(sat*100).toInt()}% V:${(value*100).toInt()}%", fontSize = 11.sp)
+                        Text("RGB: $r, $g, $b", fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -538,7 +539,7 @@ fun IconPackPreviewDialog(pack: IconPack, entries: List<IconEntry>, onDismiss: (
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(12.dp), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(12.dp)) {
-                Text("${pack.name} •${entries.size} iconos", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("${pack.name} • ${entries.size} iconos", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Text("Autor: ${pack.author} • v${pack.version} • EMUI ${pack.emui}", fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 LazyVerticalGrid(columns = GridCells.Fixed(4), modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -632,7 +633,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 }
                 if (notifyStatus) {
                     status = if (added > 0) {
-                        "XML actualizado (+$added apps nuevas) ->${uri ?: "Download/HwtEditor/appfilter.xml"}"
+                        "XML actualizado (+$added apps nuevas) -> ${uri ?: "Download/HwtEditor/appfilter.xml"}"
                     } else {
                         "XML al día (sin apps nuevas)"
                     }
@@ -661,4 +662,615 @@ fun EditorScreen(activity: ComponentActivity) {
                 aiPromptFilePath = report.promptFilePath
                 copyToClipboard(report.promptText)
                 if (openDialog) showAiPromptDialog = true
-                status = "Apps: ${report.totalApps} (nuevas:${report.new
+                status = "Apps: ${report.totalApps} (nuevas: ${report.newApps.size}) • Prompt copiado"
+            } catch (e: Exception) { status = "Error prompt IA: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadSaved()
+        treeUri = ThemesFolderManager.getTreeUri(context)
+        reloadFolder()
+        reloadPacks()
+        autoSyncAppFilter(selectedPack, notifyStatus = false)
+        buildAiPrompt(openDialog = false)
+    }
+
+    fun loadTheme(
+        dest: File, internalFile: File?, folderDocUri: Uri?, folderName: String?,
+        sourceDocUri: Uri?, originalName: String, fallbackTitle: String,
+        sys: String?, clk: String?, dt: String?
+    ) {
+        extractedDir = dest
+        descFile = HwtManager.findDescriptionXml(dest)
+        images = HwtManager.listImages(dest)
+        activeThemeFile = internalFile
+        activeFolderDocUri = folderDocUri
+        activeFolderName = folderName
+        activeSourceDocUri = sourceDocUri
+        originalFileName = originalName
+        currentTitle = HwtManager.readTitle(dest) ?: fallbackTitle
+        sysColor = sys; clockColor = clk; dateColor = dt
+        refreshKey++
+        status = "${images.size} imágenes • Tema: $currentTitle"
+    }
+
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        ThemesFolderManager.saveTreeUri(context, uri)
+        treeUri = uri; reloadFolder()
+        status = "Huawei/Themes vinculada (${folderThemes.size} temas)"
+        showFolderDialog = true
+    }
+
+    fun openFolderTheme(item: FolderThemeItem) {
+        scope.launch {
+            busy = true; status = "Abriendo ${item.name}..."
+            try {
+                val work = File(context.cacheDir, "work").apply { mkdirs() }
+                val tmp = File(work, "from_folder.hwt"); val dest = File(work, "extracted")
+                val ok = withContext(Dispatchers.IO) { ThemesFolderManager.copyToCache(context, item.uri, tmp) }
+                if (!ok) { status = "No se pudo leer ${item.name}"; return@launch }
+                withContext(Dispatchers.IO) { HwtManager.extract(tmp, dest) }
+                val title = withContext(Dispatchers.IO) { HwtManager.readTitle(dest) } ?: item.name.removeSuffix(".hwt")
+                val meta = ThemeRepository.findMetaByTitle(context, title)
+                loadTheme(dest, null, item.uri, item.name, null, item.name, title, meta?.first, meta?.second, meta?.third)
+                showFolderDialog = false
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun openSaved(info: SavedThemeInfo) {
+        scope.launch {
+            busy = true; status = "Abriendo ${info.title}..."
+            try {
+                val dest = File(File(context.cacheDir, "work").apply { mkdirs() }, "extracted")
+                withContext(Dispatchers.IO) { HwtManager.extract(info.file, dest) }
+                loadTheme(dest, info.file, null, null, null, info.file.name, info.title, info.sysColor, info.clockColor, info.dateColor)
+                showSavedDialog = false
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    val pickHwt = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = res.data?.data ?: return@rememberLauncherForActivityResult
+        try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
+        scope.launch {
+            busy = true; status = "Extrayendo tema..."
+            try {
+                val work = File(context.cacheDir, "work").apply { mkdirs() }
+                val tmp = File(work, "theme.hwt"); val dest = File(work, "extracted")
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                    HwtManager.extract(tmp, dest)
+                }
+                val title = withContext(Dispatchers.IO) { HwtManager.readTitle(dest) } ?: "mytheme"
+                val meta = ThemeRepository.findMetaByTitle(context, title)
+                val name = ThemesFolderManager.queryDisplayName(context, uri) ?: "$title.hwt"
+                loadTheme(dest, null, null, null, uri, name, title, meta?.first, meta?.second, meta?.third)
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun launchOpenHwt() {
+        pickHwt.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        })
+    }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val target = pendingTarget ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true; status = "Reemplazando ${target.name}..."
+            try {
+                withContext(Dispatchers.IO) { HwtManager.replaceImage(target, uri, context) }
+                refreshKey++; status = "Reemplazada: ${target.name}"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    val saveHwt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val dir = extractedDir ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true; status = "Exportando .hwt..."
+            try {
+                val out = File(context.cacheDir, "work/theme_out.hwt")
+                val t = HwtManager.readTitle(dir) ?: currentTitle
+                withContext(Dispatchers.IO) {
+                    HwtManager.repack(dir, out)
+                    context.contentResolver.openOutputStream(uri)?.use { o -> out.inputStream().use { it.copyTo(o) } }
+                    activeThemeFile = ThemeRepository.saveTheme(context, out, t, sysColor, clockColor, dateColor, originalFileName)
+                }
+                currentTitle = t; reloadSaved(); status = "Exportado ($t)"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun saveToApp() {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true; status = "Guardando en app..."
+            try {
+                val out = File(context.cacheDir, "work/theme_app.hwt")
+                val t = HwtManager.readTitle(dir) ?: currentTitle
+                withContext(Dispatchers.IO) {
+                    HwtManager.repack(dir, out)
+                    activeThemeFile = ThemeRepository.saveTheme(context, out, t, sysColor, clockColor, dateColor, originalFileName)
+                }
+                currentTitle = t; reloadSaved(); status = "Guardado en app"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun overwriteTheme() {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true; status = "Sobrescribiendo tema..."
+            try {
+                val out = File(context.cacheDir, "work/theme_ov.hwt")
+                val t = HwtManager.readTitle(dir) ?: currentTitle
+                withContext(Dispatchers.IO) { HwtManager.repack(dir, out) }
+                var target: String? = null; var backup: String? = null
+                val directUri = activeFolderDocUri ?: activeSourceDocUri
+                val directName = activeFolderName ?: originalFileName
+                if (directUri != null) {
+                    val ok = withContext(Dispatchers.IO) {
+                        backup = ThemesFolderManager.backupOriginal(context, directUri, directName)?.name
+                        ThemesFolderManager.overwriteDocument(context, directUri, out)
+                    }
+                    if (ok) target = directName
+                }
+                if (target == null && treeUri != null) {
+                    val m = withContext(Dispatchers.IO) { ThemesFolderManager.listHwt(context, treeUri!!).firstOrNull { it.name.equals(originalFileName, true) } }
+                    if (m != null) {
+                        val ok = withContext(Dispatchers.IO) {
+                            backup = ThemesFolderManager.backupOriginal(context, m.uri, m.name)?.name
+                            ThemesFolderManager.overwriteDocument(context, m.uri, out)
+                        }
+                        if (ok) { target = m.name; activeFolderDocUri = m.uri; activeFolderName = m.name }
+                    }
+                }
+                if (target == null && activeThemeFile != null && activeThemeFile!!.exists()) {
+                    withContext(Dispatchers.IO) {
+                        out.copyTo(activeThemeFile!!, overwrite = true)
+                        ThemeRepository.updateMeta(context, activeThemeFile!!, sysColor, clockColor, dateColor)
+                    }
+                    target = activeThemeFile!!.name
+                }
+                if (target == null) {
+                    withContext(Dispatchers.IO) { activeThemeFile = ThemeRepository.saveTheme(context, out, t, sysColor, clockColor, dateColor, originalFileName) }
+                    target = activeThemeFile?.name
+                }
+                currentTitle = t; reloadSaved(); reloadFolder()
+                status = "Sobrescrito: $target" + (backup?.let { " • Backup: $it" } ?: "")
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    val pickPackZip = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true; status = "Importando pack de iconos..."
+            try {
+                val res = withContext(Dispatchers.IO) { IconPackRepository.importZip(context, uri) }
+                if (res.isSuccess) {
+                    val p = res.getOrThrow()
+                    selectedPack = p; reloadPacks()
+                    autoSyncAppFilter(p, notifyStatus = false)
+                    status = "Pack importado: ${p.name} (${p.iconCount} iconos)"
+                } else {
+                    val fallback = withContext(Dispatchers.IO) { FlexiblePackImporter.importZipWithoutManifest(context, uri) }
+                    if (fallback.isSuccess) {
+                        val p = fallback.getOrThrow()
+                        selectedPack = p; reloadPacks()
+                        autoSyncAppFilter(p, notifyStatus = false)
+                        status = "Pack externo importado sin manifest: ${p.name} (${p.iconCount} iconos)"
+                    } else {
+                        status = "Error pack: ${fallback.exceptionOrNull()?.message ?: res.exceptionOrNull()?.message}"
+                    }
+                }
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun exportApps() {
+        scope.launch {
+            busy = true; status = "Exportando apps instaladas..."
+            try {
+                val (count, uri) = withContext(Dispatchers.IO) { InstalledAppsExporter.exportJson(context) }
+                val (added, xmlUri) = withContext(Dispatchers.IO) { syncPackXmlAndExportSafe(context, selectedPack) }
+                buildAiPrompt(openDialog = false)
+                status = "Exportadas $count apps (+$added XML) -> ${xmlUri ?: uri ?: "Download/HwtEditor/"}"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    fun applyPackToOpenedTheme(pack: IconPack) {
+        val dir = extractedDir ?: return
+        scope.launch {
+            busy = true; status = "Aplicando ${pack.name} al tema abierto..."
+            try {
+                val res = withContext(Dispatchers.IO) { IconInjector.injectIcons(dir, pack.packDir) }
+                refreshKey++
+                val errMsg = if (res.errors.isNotEmpty()) " • ${res.errors.first()}" else ""
+                status = "Iconos: ${res.iconsInjected} (reescalados ${res.iconsResized})$errMsg"
+            } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    val pickHwtForPack = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val pack = selectedPack ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true; status = "Aplicando iconos de ${pack.name}..."
+            try {
+                val work = File(context.cacheDir, "pack_work_${System.currentTimeMillis()}").apply { mkdirs() }
+                val tmpHwt = File(work, "input.hwt"); val extracted = File(work, "extracted")
+                val origName = ThemesFolderManager.queryDisplayName(context, uri) ?: "tema.hwt"
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { i -> tmpHwt.outputStream().use { i.copyTo(it) } }
+                    HwtManager.extract(tmpHwt, extracted)
+                }
+                val injectRes = withContext(Dispatchers.IO) { IconInjector.injectIcons(extracted, pack.packDir) }
+                val outHwt = File(work, "out.hwt")
+                withContext(Dispatchers.IO) { HwtManager.repack(extracted, outHwt) }
+                val suffix = pack.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(12)
+                val finalName = origName.removeSuffix(".hwt").removeSuffix(".HWT") + "_${suffix}.hwt"
+                val savedUri = withContext(Dispatchers.IO) {
+                    DownloadsHelper.saveBytes(context, "HwtEditor", finalName, "application/octet-stream", outHwt.readBytes())
+                }
+                lastExportedHwtUri = savedUri
+                lastExportedHwtPath = "Download/HwtEditor/$finalName"
+                work.deleteRecursively()
+                val errMsg = if (injectRes.errors.isNotEmpty()) " • ${injectRes.errors.first()}" else ""
+                status = "Iconos: ${injectRes.iconsInjected} (reescalados ${injectRes.iconsResized}) -> $finalName$errMsg"
+            } catch (e: Exception) { status = "Error al aplicar iconos: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    val pickAodImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val dir = extractedDir ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true; status = "Aplicando AOD circular..."
+            try {
+                val r = withContext(Dispatchers.IO) { HwtManager.replaceAodCircular(dir, File(context.cacheDir, "tmp_aod"), uri, context) }
+                refreshKey++
+                status = if (r.changedFiles.isNotEmpty()) "AOD aplicado (${r.changedFiles.joinToString()})" else "No se encontró imagen AOD"
+            } catch (e: Exception) { status = "Error AOD: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    if (showAiPromptDialog) {
+        AlertDialog(
+            onDismissRequest = { showAiPromptDialog = false },
+            title = { Text("Prompt IA para $currentTitle") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Guardado en: $aiPromptFilePath", fontSize = 11.sp)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = aiPromptText,
+                        onValueChange = { aiPromptText = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(200.dp, 360.dp),
+                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    copyToClipboard(aiPromptText)
+                    showAiPromptDialog = false
+                    status = "Prompt IA copiado al portapapeles"
+                }) { Text("Copiar") }
+            },
+            dismissButton = { TextButton(onClick = { showAiPromptDialog = false }) { Text("Cerrar") } }
+        )
+    }
+
+    if (showSavedDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavedDialog = false },
+            title = { Text("Guardados (${savedThemes.size})") },
+            text = {
+                if (savedThemes.isEmpty()) Text("Sin temas en la app.")
+                else Column(Modifier.verticalScroll(rememberScrollState())) {
+                    savedThemes.forEach { info ->
+                        Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Column(Modifier.padding(8.dp)) {
+                                Text(info.title, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(info.file.name, fontSize = 10.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(onClick = { openSaved(info) }, contentPadding = PaddingValues(8.dp, 4.dp)) { Text("Abrir", fontSize = 11.sp) }
+                                    OutlinedButton(onClick = { ThemeRepository.deleteTheme(context, info.file); if (activeThemeFile == info.file) activeThemeFile = null; reloadSaved() }, contentPadding = PaddingValues(8.dp, 4.dp)) { Text("Borrar", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSavedDialog = false }) { Text("Cerrar") } }
+        )
+    }
+
+    if (showFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            title = { Text("Huawei/Themes (${folderThemes.size})") },
+            text = {
+                Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { reloadFolder() }, contentPadding = PaddingValues(8.dp, 2.dp)) { Text("Recargar", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { pickFolder.launch(null) }, contentPadding = PaddingValues(8.dp, 2.dp)) { Text("Cambiar carpeta", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (folderThemes.isEmpty()) Text("No hay .hwt en esta carpeta.")
+                    else Column(Modifier.verticalScroll(rememberScrollState())) {
+                        folderThemes.forEach { item ->
+                            Surface(Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { openFolderTheme(item) }, shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp) {
+                                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.name, Modifier.weight(1f), fontSize = 12.sp)
+                                    Text("Abrir", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFolderDialog = false }) { Text("Cerrar") } }
+        )
+    }
+
+    if (showXmlDialog) {
+        AlertDialog(
+            onDismissRequest = { showXmlDialog = false },
+            title = { Text("Editar description.xml") },
+            text = {
+                OutlinedTextField(value = xmlContent, onValueChange = { xmlContent = it }, modifier = Modifier.fillMaxWidth().heightIn(180.dp, 340.dp).verticalScroll(rememberScrollState()), textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val f = descFile ?: return@TextButton
+                    showXmlDialog = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            withContext(Dispatchers.IO) { f.writeText(xmlContent, Charsets.UTF_8) }
+                            currentTitle = HwtManager.readTitle(extractedDir!!) ?: currentTitle
+                            status = "XML actualizado ($currentTitle)"
+                        } catch (e: Exception) { status = "Error XML: ${e.message}" } finally { busy = false }
+                    }
+                }) { Text("Guardar") }
+            },
+            dismissButton = { TextButton(onClick = { showXmlDialog = false }) { Text("Cancelar") } }
+        )
+    }
+
+    if (showSysColor) HsvColorPickerDialog("Color sistema", "Acento de SystemUI/Ajustes", "Aplicar", sysColor, { showSysColor = false }) { hex ->
+        val dir = extractedDir ?: return@HsvColorPickerDialog
+        showSysColor = false
+        scope.launch {
+            busy = true; status = "Cambiando color sistema..."
+            try {
+                val prev = sysColor
+                val c = withContext(Dispatchers.IO) { HwtManager.replaceAccentColor(dir, File(context.cacheDir, "tmp_c"), hex, prev) }
+                sysColor = hex; status = if (c > 0) "Sistema actualizado ($c cambios)" else "Sin colores azules previos"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    if (showClockColor) HsvColorPickerDialog("Color reloj", "Dígitos del reloj de bloqueo", "Aplicar", clockColor, { showClockColor = false }) { hex ->
+        val dir = extractedDir ?: return@HsvColorPickerDialog
+        showClockColor = false
+        scope.launch {
+            busy = true; status = "Cambiando color reloj..."
+            try {
+                val prev = clockColor
+                val r = withContext(Dispatchers.IO) { HwtManager.replaceClockColor(dir, File(context.cacheDir, "tmp_clk"), hex, prev) }
+                clockColor = hex; refreshKey++
+                status = "Reloj: ${r.imageChanges} img, ${r.textChanges} XML"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    if (showDateColor) HsvColorPickerDialog("Color fecha", "Texto fecha del bloqueo", "Aplicar", dateColor, { showDateColor = false }) { hex ->
+        val dir = extractedDir ?: return@HsvColorPickerDialog
+        showDateColor = false
+        scope.launch {
+            busy = true; status = "Cambiando color fecha..."
+            try {
+                val prev = dateColor
+                val r = withContext(Dispatchers.IO) { HwtManager.replaceDateColor(dir, File(context.cacheDir, "tmp_dt"), hex, prev) }
+                dateColor = hex; refreshKey++
+                status = "Fecha: ${r.imageChanges} img, ${r.textChanges} XML"
+            } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
+        }
+    }
+
+    if (showAodDialog) {
+        AlertDialog(
+            onDismissRequest = { showAodDialog = false },
+            title = { Text("AOD circular") },
+            text = { Text("Usa el fondo del tema o elige una imagen para recortarla en círculo con fondo transparente en el AOD.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAodDialog = false
+                    val dir = extractedDir ?: return@TextButton
+                    scope.launch {
+                        busy = true; status = "Aplicando AOD desde fondo..."
+                        try {
+                            val r = withContext(Dispatchers.IO) { HwtManager.replaceAodCircular(dir, File(context.cacheDir, "tmp_aod2"), null, context) }
+                            refreshKey++
+                            status = if (r.changedFiles.isNotEmpty()) "AOD aplicado con ${r.usedSource}" else "No se encontró AOD/fondo"
+                        } catch (e: Exception) { status = "Error AOD: ${e.message}" } finally { busy = false }
+                    }
+                }) { Text("Usar fondo") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showAodDialog = false }) { Text("Cancelar") }
+                    TextButton(onClick = { showAodDialog = false; pickAodImage.launch("image/*") }) { Text("Elegir imagen") }
+                }
+            }
+        )
+    }
+
+    if (previewPack != null) {
+        IconPackPreviewDialog(previewPack!!, previewEntries) { previewPack = null }
+    }
+
+    Column(Modifier.fillMaxSize().padding(10.dp)) {
+        Text(status, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (extractedDir != null) {
+                        Text("Tema: $currentTitle • $originalFileName", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { if (treeUri == null) pickFolder.launch(null) else { reloadFolder(); showFolderDialog = true } }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Huawei/Themes", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { reloadSaved(); showSavedDialog = true }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardados (${savedThemes.size})", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { launchOpenHwt() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Abrir .hwt", fontSize = 11.sp) }
+                        OutlinedButton(onClick = {
+                            val f = descFile
+                            if (f != null && f.exists()) scope.launch { xmlContent = withContext(Dispatchers.IO) { f.readText() }; showXmlDialog = true } else status = "Sin description.xml"
+                        }, enabled = !busy && descFile != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Editar XML", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { showSysColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color sistema", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { showClockColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color reloj", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { showDateColor = true }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Color fecha", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { showAodDialog = true }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("AOD circular (fondo / imagen)", fontSize = 11.sp) }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Text("Packs de iconos (${packs.size})", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { pickPackZip.launch("application/zip") }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Importar pack (.zip)", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { exportApps() }, enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar apps", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { buildAiPrompt(openDialog = true) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(4.dp)
+                    ) { Text("Prompt IA", fontSize = 11.sp) }
+                    Spacer(Modifier.height(6.dp))
+
+                    if (packs.isEmpty()) {
+                        Text("Sin packs importados (acepta .zip con o sin manifest.json).", fontSize = 11.sp)
+                    } else {
+                        packs.forEach { pack ->
+                            val isSelected = selectedPack?.id == pack.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                tonalElevation = if (isSelected) 6.dp else 2.dp,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { selectedPack = pack }
+                            ) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(pack.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text("Por ${pack.author} • v${pack.version} • ${pack.iconCount} iconos", fontSize = 10.sp)
+                                        }
+                                        if (isSelected) Text("ACTIVO", fontSize = 9.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = {
+                                            previewPack = pack
+                                            scope.launch { previewEntries = withContext(Dispatchers.IO) { IconPackRepository.loadIconEntries(context, pack) } }
+                                        }, contentPadding = PaddingValues(8.dp, 2.dp)) { Text("Ver", fontSize = 10.sp) }
+                                        Button(
+                                            onClick = { selectedPack = pack; applyPackToOpenedTheme(pack) },
+                                            enabled = !busy && extractedDir != null,
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Aplicar al tema", fontSize = 10.sp) }
+                                        OutlinedButton(
+                                            onClick = { selectedPack = pack; pickHwtForPack.launch("*/*") },
+                                            enabled = !busy,
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Otro .hwt", fontSize = 10.sp) }
+                                        OutlinedButton(
+                                            onClick = { IconPackRepository.deletePack(context, pack); if (selectedPack?.id == pack.id) selectedPack = null; reloadPacks() },
+                                            contentPadding = PaddingValues(8.dp, 2.dp)
+                                        ) { Text("Borrar", fontSize = 10.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (lastExportedHwtPath != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(8.dp)) {
+                                Text("Tema generado: $lastExportedHwtPath", fontSize = 11.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Button(onClick = {
+                                    val uri = lastExportedHwtUri ?: return@Button
+                                    try {
+                                        val i = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, "application/octet-stream")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(i)
+                                    } catch (_: Exception) {
+                                        status = "No se pudo abrir con Temas. Ruta: $lastExportedHwtPath"
+                                    }
+                                }) { Text("Abrir con Temas", fontSize = 11.sp) }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { overwriteTheme() }, enabled = !busy && extractedDir != null, modifier = Modifier.fillMaxWidth()) { Text("Sobrescribir tema ($originalFileName)", fontSize = 12.sp) }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { saveToApp() }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Guardar en app", fontSize = 11.sp) }
+                        OutlinedButton(onClick = { saveHwt.launch(originalFileName) }, enabled = !busy && extractedDir != null, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Exportar copia", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (images.isNotEmpty()) {
+                        Text("Imágenes (${images.size}) - toca para reemplazar", fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
+            gridItems(images) { file ->
+                val bmp by produceState<Bitmap?>(null, file.absolutePath, file.lastModified(), refreshKey) {
+                    value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 4 }) }
+                }
+                Column(Modifier.clickable(enabled = !busy) { pendingTarget = file; pickImage.launch("image/*") }) {
+                    Box(Modifier.fillMaxWidth().height(78.dp).background(Color(0xFFEEEEEE)), contentAlignment = Alignment.Center) {
+                        if (bmp != null) Image(bmp!!.asImageBitmap(), file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                    Text(file.name, fontSize = 9.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
