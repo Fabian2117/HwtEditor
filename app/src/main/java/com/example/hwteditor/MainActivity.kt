@@ -294,11 +294,53 @@ fun EditorScreen(activity: ComponentActivity) {
         if (selectedPack == null && packs.isNotEmpty()) selectedPack = packs.first()
     }
 
+    fun syncPackXmlAndExport(ctx: Context, pack: IconPack?): Pair<Int, String?> {
+        val apps = InstalledAppsExporter.getLauncherApps(ctx)
+        val baseDir = pack?.packDir ?: File(ctx.filesDir, "custom_pack").apply { mkdirs() }
+        val existingXml = File(baseDir, "appfilter.xml")
+        val stagedXml = File(ctx.cacheDir, "work/appfilter_latest.xml")
+        val added = IconXmlGenerator.generateOrUpdateAppFilter(
+            apps = apps,
+            existingXmlFile = existingXml,
+            outXmlFile = stagedXml,
+            iconsDir = File(baseDir, "icons")
+        )
+        stagedXml.copyTo(existingXml, overwrite = true)
+        val uri = DownloadsHelper.saveBytes(
+            ctx,
+            "HwtEditor",
+            "appfilter.xml",
+            "application/xml",
+            stagedXml.readBytes()
+        )
+        return added to uri?.toString()
+    }
+
+    fun autoSyncAppFilter(targetPack: IconPack?, notifyStatus: Boolean = false) {
+        scope.launch {
+            try {
+                val (added, uri) = withContext(Dispatchers.IO) {
+                    syncPackXmlAndExport(context, targetPack)
+                }
+                if (notifyStatus) {
+                    status = if (added > 0) {
+                        "XML actualizado (+$added apps nuevas) -> ${uri ?: "Download/HwtEditor/appfilter.xml"}"
+                    } else {
+                        "XML al día (sin apps nuevas)"
+                    }
+                }
+            } catch (_: Exception) {
+                if (notifyStatus) status = "No se pudo actualizar appfilter.xml"
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         reloadSaved()
         treeUri = ThemesFolderManager.getTreeUri(context)
         reloadFolder()
         reloadPacks()
+        autoSyncAppFilter(selectedPack, notifyStatus = false)
     }
 
     fun loadTheme(
@@ -485,6 +527,7 @@ fun EditorScreen(activity: ComponentActivity) {
                 if (res.isSuccess) {
                     val p = res.getOrThrow()
                     selectedPack = p; reloadPacks()
+                    autoSyncAppFilter(p, notifyStatus = false)
                     status = "Pack importado: ${p.name} (${p.iconCount} iconos)"
                 } else {
                     status = "Error pack: ${res.exceptionOrNull()?.message}"
@@ -498,7 +541,8 @@ fun EditorScreen(activity: ComponentActivity) {
             busy = true; status = "Exportando apps instaladas..."
             try {
                 val (count, uri) = withContext(Dispatchers.IO) { InstalledAppsExporter.exportJson(context) }
-                status = "Exportadas $count apps -> ${uri ?: "Download/HwtEditor/apps-export.json"}"
+                val (added, xmlUri) = withContext(Dispatchers.IO) { syncPackXmlAndExport(context, selectedPack) }
+                status = "Exportadas $count apps (+$added XML) -> ${xmlUri ?: uri ?: "Download/HwtEditor/"}"
             } catch (e: Exception) { status = "Error: ${e.message}" } finally { busy = false }
         }
     }
